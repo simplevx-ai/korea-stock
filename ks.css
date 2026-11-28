@@ -51,3 +51,17 @@ input[type=checkbox] { width: auto; }
 .btrow.hold { cursor: default; background: var(--bg); }
 .btstats { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--muted); margin-top: 4px; } .btstats b { color: var(--ink); } .btstats em { color: var(--red); font-style: normal; font-weight: 700; }
 .expert { border: 2px solid var(--navy); } .expert ul { padding-left: 18px; margin: 4px 0; font-size: 14px; line-height: 1.6; } .expert li { margin-bottom: 6px; }
+/* 🌐 시장 전체 카드 */
+.lvtag { flex: none; display: inline-block; min-width: 36px; text-align: center; font-size: 12px; font-weight: 800; border-radius: 6px; padding: 2px 6px; color: #fff; }
+.lv-good.lvtag { background: #1F9D63; } .lv-warn.lvtag { background: #D9822B; } .lv-bad.lvtag { background: #C93636; } .lv-info.lvtag { background: #7A8299; }
+.mkrow { display: flex; gap: 8px; align-items: flex-start; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.mkbody { flex: 1; min-width: 0; } .mkbody b { font-size: 14px; } .mkval { font-size: 13px; font-weight: 700; text-align: right; }
+.mksum { margin: 10px 0 4px; padding: 10px 12px; border-radius: 10px; font-size: 15px; }
+.mksum.lv-good, .mkstrip.lv-good { background: rgba(31,157,99,.12); border: 1px solid rgba(31,157,99,.5); }
+.mksum.lv-warn, .mkstrip.lv-warn { background: rgba(217,130,43,.12); border: 1px solid rgba(217,130,43,.5); }
+.mksum.lv-bad, .mkstrip.lv-bad { background: rgba(201,54,54,.12); border: 1px solid rgba(201,54,54,.5); }
+.secwrap { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.secchip { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 999px; padding: 5px 10px; font-size: 13px; cursor: pointer; }
+.secchip.up b { color: var(--up); } .secchip.dn b { color: var(--dn); } .secchip.sel { outline: 2px solid var(--blue); }
+.mkstrip { display: block; margin: 0 0 12px; padding: 9px 12px; border-radius: 12px; font-size: 13px; color: var(--ink); text-decoration: none; line-height: 1.5; }
+.mkcard h4 { margin: 14px 0 2px; }

@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.1.0';
 const DEFAULT_RELAY = 'https://script.google.com/macros/s/AKfycbxrf7qnRQg1GLyMW9zk_jSWHM_3GIXLOBvT3NaUZT6Tk8cNqQmxBeSZzbP1kBj2vjKd/exec'; // 배포한 중계 주소(키 없음, 공개돼도 정해 둔 네이버 시세만 돌려줌)
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
@@ -93,7 +93,7 @@ async function viewScan() {
   const live = takeView();
   const S = Object.assign({ mkt: 'KOSPI', sort: 'quantTop', noEtf: true, minVal: true, conds: [], mode: 'or', n: 40 }, await KV.get('scanOpt', {}));
   const chip = (on, attr, label) => `<button class="chip${on ? ' on' : ''}" type="button" ${attr}>${label}</button>`;
-  view().innerHTML = `
+  view().innerHTML = `<div id="sc_mk"></div>
     <div class="card"><div class="chips">${['KOSPI', 'KOSDAQ'].map((m) => chip(S.mkt === m, `data-mkt="${m}"`, m === 'KOSPI' ? '코스피' : '코스닥')).join('')}</div>
       <div class="chips">${SORTS.map(([k, n]) => chip(S.sort === k, `data-sort="${k}"`, n)).join('')}</div>
       <div class="chips">${chip(S.noEtf, 'data-tg="noEtf"', 'ETF·ETN 빼기')}${chip(S.minVal, 'data-tg="minVal"', '거래대금 30억 미만 빼기')}</div>
@@ -109,6 +109,7 @@ async function viewScan() {
   view().querySelectorAll('[data-mode]').forEach((b) => (b.onclick = () => { S.mode = b.dataset.mode; save(); }));
   view().querySelectorAll('[data-cond]').forEach((b) => (b.onclick = () => { const k = b.dataset.cond; S.conds = S.conds.includes(k) ? S.conds.filter((x) => x !== k) : [...S.conds, k]; KV.set('scanOpt', S); b.classList.toggle('on'); if (lastScan) drawScan(S); }));
   $('#sc_go').onclick = () => runScan(S, live);
+  getMarket().then(({ d }) => { if (live() && $('#sc_mk')) $('#sc_mk').innerHTML = MK.strip(d); }).catch(() => {}); // 실패해도 스캐너는 그대로
   if (lastScan && lastScan.key === JSON.stringify([S.mkt, S.sort, S.noEtf, S.minVal])) drawScan(S);
 }
 async function runScan(S, live) {
@@ -194,21 +195,23 @@ async function viewWatch() {
 async function viewNews() {
   setTitle('시장·뉴스');
   const live = takeView();
-  view().innerHTML = loading('지수와 뉴스를 받는 중…');
+  view().innerHTML = `<div id="n_mk">${loading('시장 전체 정보를 받는 중…')}</div><div id="n_news"></div>${LEGAL}`;
+  // 시장 카드와 뉴스는 따로 그림(하나가 실패해도 다른 하나는 보이게)
+  (async () => {
+    try {
+      const [{ d, stale, err }, kp, kq] = await Promise.all([getMarket(), daily('KOSPI').catch(() => []), daily('KOSDAQ').catch(() => [])]);
+      if (!live()) return;
+      const host = $('#n_mk');
+      host.innerHTML = (stale ? `<div class="card errbox" style="font-size:13px">⚠️ 새 정보를 못 받아 마지막으로 받은 내용을 보여 줍니다(${esc(err.message)})</div>` : '') + MK.card(d, kp, kq);
+      MK.bindGroups(host);
+    } catch (e) { if (live()) $('#n_mk').innerHTML = errBox(e, true); }
+  })();
   try {
-    const [ix, kp, kq, nw] = await Promise.all([api('index', {}, 60e3), daily('KOSPI'), daily('KOSDAQ'), api('mnews', { size: 20 }, 5 * 60e3)]);
+    const nw = await api('mnews', { size: 20 }, 5 * 60e3);
     if (!live()) return;
-    const mkt = (name, cs) => {
-      if (cs.length < 130) return '';
-      const I = KS.ind(cs), i = cs.length - 1, c = cs[i].c, s = KS.techScore(cs, I, i);
-      const pos = (n) => (I.S[n][i] ? `${n}일선 ${c >= I.S[n][i] ? '위' : '아래'}(${pct((c / I.S[n][i] - 1) * 100, 1)})` : '');
-      return `<div class="card"><div class="row spread"><b>${name}</b>${scoreDot(s.score)}</div><div class="muted" style="font-size:13px;margin-top:4px">${[pos(20), pos(60), pos(120)].filter(Boolean).join(' · ')}<br>RSI ${I.rsi[i]?.toFixed(0) ?? '-'} · ${KS.grade(s.score).g}(${esc(KS.grade(s.score).note)})</div></div>`;
-    };
     const news = (nw.news || []).slice(0, 20);
-    view().innerHTML = `<div class="grid3">${ix.index.map((x) => `<div class="card stat"><div class="muted" style="font-size:12px">${esc(x.stockName || x.itemCode)}</div><b>${esc(x.closePrice || '-')}</b><div class="${updn(Number(String(x.fluctuationsRatio).replace(/[,+]/g, '')))}" style="font-size:13px;font-weight:700">${esc(x.fluctuationsRatio != null ? (Number(x.fluctuationsRatio) > 0 ? '+' : '') + x.fluctuationsRatio + '%' : '')}</div></div>`).join('')}</div>
-      <div class="grid2 onecol">${mkt('코스피 흐름', kp)}${mkt('코스닥 흐름', kq)}</div>
-      <div class="card"><h2>📰 주요 뉴스</h2>${news.map((n) => `<a class="nrow" href="https://n.news.naver.com/mnews/article/${esc(n.officeId || n.oid)}/${esc(n.articleId || n.aid)}" target="_blank" rel="noopener"><div class="t">${esc(unent(n.title || n.titleFull || n.tit || ''))}</div>${n.subcontent ? `<div class="muted" style="font-size:12px;margin:2px 0">${esc(unent(n.subcontent).slice(0, 90))}…</div>` : ''}<div class="muted" style="font-size:12px">${esc(n.officeName || n.ohnm || '')} · ${esc(fmtNewsTime(n.datetime || n.dt))}</div></a>`).join('') || '<div class="muted">뉴스가 없습니다.</div>'}</div>${LEGAL}`;
-  } catch (e) { if (live()) view().innerHTML = errBox(e, true); }
+    $('#n_news').innerHTML = `<div class="card"><h2>📰 주요 뉴스</h2>${news.map((n) => `<a class="nrow" href="https://n.news.naver.com/mnews/article/${esc(n.officeId || n.oid)}/${esc(n.articleId || n.aid)}" target="_blank" rel="noopener"><div class="t">${esc(unent(n.title || n.titleFull || n.tit || ''))}</div>${n.subcontent ? `<div class="muted" style="font-size:12px;margin:2px 0">${esc(unent(n.subcontent).slice(0, 90))}…</div>` : ''}<div class="muted" style="font-size:12px">${esc(n.officeName || n.ohnm || '')} · ${esc(fmtNewsTime(n.datetime || n.dt))}</div></a>`).join('') || '<div class="muted">뉴스가 없습니다.</div>'}</div>`;
+  } catch (e) { if (live()) $('#n_news').innerHTML = errBox(e); }
 }
 const unent = (s) => String(s ?? '').replace(/&(quot|amp|lt|gt|#39|apos);/g, (m, k) => ({ quot: '"', amp: '&', lt: '<', gt: '>', '#39': "'", apos: "'" }[k])); // 네이버 제목은 이미 &quot; 등으로 되어 있음
 const fmtNewsTime = (s) => (s && s.length >= 12 ? `${+s.slice(4, 6)}/${+s.slice(6, 8)} ${s.slice(8, 10)}:${s.slice(10, 12)}` : s || '');

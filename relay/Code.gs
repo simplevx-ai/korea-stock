@@ -8,7 +8,7 @@
  * 배포: 배포 → 새 배포 → 유형 '웹 앱' → 실행: 나 → 액세스: 모든 사용자 → 나온 주소(…/exec)를 앱 ⚙️ 설정에 붙여 넣기.
  * 요청: GET …/exec?a=동작&…  응답: JSON { ok:true, … } 또는 { ok:false, error }
  */
-const VERSION = 1;
+const VERSION = 2; // 2: 시장 전체(market)·업종/테마 종목(group)
 const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
 const SORTS = ['marketValue', 'quantTop', 'up', 'down', 'priceTop', 'searchTop'];
 const MKTS = ['KOSPI', 'KOSDAQ'];
@@ -37,6 +37,8 @@ function route_(p) {
     case 'candles': return { code: p.code, tf: tf_(p.tf), cs: candles_(p.code, p.tf, p.from) };
     case 'minute': return { code: p.code, n: int_(p.n, 5, 1, 60), cs: minute_(p.code, int_(p.n, 5, 1, 60), int_(p.days, 5, 1, 10)) };
     case 'multi': return multi_(p);
+    case 'market': return market_();
+    case 'group': return group_(p);
     default: throw new Error('알 수 없는 요청: ' + p.a);
   }
 }
@@ -142,6 +144,51 @@ function multi_(p) {
     });
   }
   return { days: int_(p.days, 200, 60, 400), data: res };
+}
+
+/* ── 시장 전체: 코스피·코스닥(지수·투자자별 순매수·프로그램·상승/하락 종목 수·거래대금) + 해외(나스닥 선물·미국 지수·환율·유가·미 국채) + 업종·테마 ── */
+const GLOBAL = [
+  ['nq', 'https://api.stock.naver.com/futures/NQcv1/basic', '나스닥100 선물'],
+  ['ixic', 'https://api.stock.naver.com/index/.IXIC/basic', '나스닥 종합'],
+  ['inx', 'https://api.stock.naver.com/index/.INX/basic', 'S&P 500'],
+  ['sox', 'https://api.stock.naver.com/index/.SOX/basic', '필라델피아 반도체'],
+  ['usdkrw', 'https://api.stock.naver.com/marketindex/exchange/FX_USDKRW', '원/달러'],
+  ['wti', 'https://api.stock.naver.com/marketindex/energy/CLcv1', 'WTI 유가'],
+  ['us10y', 'https://api.stock.naver.com/marketindex/bond/US10YT=RR', '미 국채 10년'],
+];
+function market_() {
+  const cache = CacheService.getScriptCache(), hit = cache.get('market2');
+  if (hit) return JSON.parse(hit);
+  const reqs = [
+    ['KOSPI', 'https://m.stock.naver.com/api/index/KOSPI/integration'], ['KOSDAQ', 'https://m.stock.naver.com/api/index/KOSDAQ/integration'],
+    ['KOSPIb', 'https://m.stock.naver.com/api/index/KOSPI/basic'], ['KOSDAQb', 'https://m.stock.naver.com/api/index/KOSDAQ/basic'],
+    ['industry', 'https://m.stock.naver.com/api/stocks/industry?page=1&pageSize=100'], ['theme', 'https://m.stock.naver.com/api/stocks/theme?page=1&pageSize=8'],
+  ].concat(GLOBAL.map((g) => [g[0], g[1]]));
+  const rs = UrlFetchApp.fetchAll(reqs.map((r) => ({ url: r[1], muteHttpExceptions: true, headers: { 'User-Agent': UA, Referer: 'https://m.stock.naver.com/' } })));
+  const J = {}; rs.forEach((r, i) => { if (r.getResponseCode() === 200) { try { J[reqs[i][0]] = JSON.parse(r.getContentText('UTF-8')); } catch (e) { /* 빠짐 */ } } });
+  const mk = (k) => {
+    const a = J[k], b = J[k + 'b']; if (!a && !b) return null;
+    const T = {}; ((a && a.totalInfos) || []).forEach((x) => { T[x.code] = x.value; });
+    const d = (a && a.dealTrendInfo) || {}, pg = (a && a.programTrendInfo) || {}, ud = (a && a.upDownStockInfo) || {};
+    return { name: (b && b.stockName) || k, close: num_(b && b.closePrice), chg: num_(b && b.compareToPreviousClosePrice), pct: num_(b && b.fluctuationsRatio), status: b && b.marketStatus,
+      bizdate: d.bizdate || null, personal: num_(d.personalValue), foreign: num_(d.foreignValue), inst: num_(d.institutionalValue), // 억 원
+      program: num_(pg.indexTotalReal), programNonArb: num_(pg.indexBiDifferenceReal), // 억 원
+      rise: num_(ud.riseCount), fall: num_(ud.fallCount), steady: num_(ud.steadyCount), upper: num_(ud.upperCount), lower: num_(ud.lowerCount),
+      valueM: num_(String(T.accumulatedTradingValue || '').replace(/[^\d,]/g, '')), hi52: num_(T.highPriceOf52Weeks), lo52: num_(T.lowPriceOf52Weeks) };
+  };
+  const glob = GLOBAL.map((g) => { const o0 = J[g[0]]; if (!o0) return { key: g[0], name: g[2], error: true }; const o = o0.exchangeInfo || o0;
+    return { key: g[0], name: g[2], price: num_(o.closePrice), chg: num_(o.compareToPreviousClosePrice != null ? o.compareToPreviousClosePrice : o.fluctuations), pct: num_(o.fluctuationsRatio), status: o.marketStatus, at: o.localTradedAt || null, delay: o.delayTimeName || '', month: o.month || '' }; });
+  const grp = (j) => ((j && j.groups) || []).map((g) => ({ no: g.no, name: g.name, pct: num_(g.changeRate), n: g.totalCount, rise: g.riseCount, fall: g.fallCount }));
+  const ind = grp(J.industry);
+  const out = { at: new Date().toISOString(), kospi: mk('KOSPI'), kosdaq: mk('KOSDAQ'), global: glob, sectorsUp: ind.slice(0, 6), sectorsDown: ind.slice(-6).reverse(), sectorCount: ind.length, themes: grp(J.theme) };
+  try { cache.put('market2', JSON.stringify(out), 60); } catch (e) { /* 저장 안 함 */ }
+  return out;
+}
+/* 업종(industry)·테마(theme) 하나의 종목들(등락률 순) */
+function group_(p) {
+  const kind = p.kind === 'theme' ? 'theme' : 'industry', no = int_(p.no, 0, 1, 99999);
+  const j = getJson_(`https://m.stock.naver.com/api/stocks/${kind}/${no}?page=1&pageSize=${int_(p.size, 30, 5, 60)}`, 120);
+  return { kind, no, items: (j.stocks || []).map(item_) };
 }
 
 /** 편집기에서 실행해 보기: 로그에 삼성전자 일봉 수·지금 가격이 나오면 정상 */
