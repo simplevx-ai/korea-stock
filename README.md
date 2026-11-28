@@ -4,5 +4,5 @@
 
 - 앱: https://simplevx-ai.github.io/korea-stock/
 - 시세: 네이버 증권(비공식 주소) — 웹 앱에서 바로 부르면 막혀서 `relay/Code.gs`(구글 Apps Script 웹 앱)가 대신 받아 줌. 키 없음.
-- 시험: `node tests/backtest.test.mjs`
+- 시험: `node tests/backtest.test.mjs` · 중계 만들기: `node relay/build.mjs`(relay/src.gs + signal.js + events.js → relay/Code.gs)
 - 공부용 계산 결과이며 매매 권유가 아닙니다. 자동 주문 기능은 없습니다.

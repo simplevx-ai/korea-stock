@@ -1,0 +1,371 @@
+/**
+ * 한국 주식 스캐너 — 시세 중계 (Google Apps Script 웹 앱)
+ *
+ * 왜 필요한가: 네이버 증권 주소는 다른 사이트(웹 앱)에서 바로 부르면 막힌다(CORS 거부).
+ * 구글 서버에서 대신 받아 앱에 넘겨 준다. 키·비밀번호는 필요 없고, 정해 둔 네이버 주소만 부른다(아무 주소나 대신 열지 않음).
+ * 주의: 네이버 증권 주소는 공식 공개 API가 아니다. 언제든 바뀌거나 막힐 수 있다(그러면 앱에 '시세를 못 받음'이 뜬다).
+ *
+ * 배포: 배포 → 새 배포 → 유형 '웹 앱' → 실행: 나 → 액세스: 모든 사용자 → 나온 주소(…/exec)를 앱 ⚙️ 설정에 붙여 넣기.
+ * 요청: GET …/exec?a=동작&…  응답: JSON { ok:true, … } 또는 { ok:false, error }
+ */
+const VERSION = 3; // 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록
+const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
+const SORTS = ['marketValue', 'quantTop', 'up', 'down', 'priceTop', 'searchTop'];
+const MKTS = ['KOSPI', 'KOSDAQ'];
+const INDEX = ['KOSPI', 'KOSDAQ', 'KPI200'];
+
+function doGet(e) {
+  const p = (e && e.parameter) || {};
+  let out;
+  try { out = route_(p); out.ok = true; out.v = VERSION; }
+  catch (err) { out = { ok: false, v: VERSION, error: String(err && err.message || err) }; }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function route_(p) {
+  switch (p.a) {
+    case 'ping': return { at: new Date().toISOString() };
+    case 'rank': return rank_(p);
+    case 'quote': return quote_(p);
+    case 'info': return { info: getJson_(`https://m.stock.naver.com/api/stock/${code_(p.code)}/integration`, 300) };
+    case 'finance': return { finance: getJson_(`https://m.stock.naver.com/api/stock/${code_(p.code)}/finance/${p.kind === 'quarter' ? 'quarter' : 'annual'}`, 3600) };
+    case 'trend': return { trend: getJson_(`https://m.stock.naver.com/api/stock/${code_(p.code)}/trend?pageSize=${int_(p.size, 20, 1, 60)}`, 300) };
+    case 'news': return { news: getJson_(`https://m.stock.naver.com/api/news/stock/${code_(p.code)}?pageSize=${int_(p.size, 15, 1, 30)}&page=1`, 300) };
+    case 'mnews': return { news: getJson_(`https://m.stock.naver.com/api/news/list?category=mainnews&pageSize=${int_(p.size, 15, 1, 30)}&page=1`, 300) };
+    case 'search': return { items: (getJson_(`https://ac.stock.naver.com/ac?q=${encodeURIComponent(String(p.q || '').slice(0, 30))}&target=stock`, 3600).items || []).filter((x) => x.nationCode === 'KOR').slice(0, 15).map((x) => ({ code: x.code, name: x.name, mkt: x.typeName })) };
+    case 'index': return { index: INDEX.map((k) => { try { return getJson_(`https://m.stock.naver.com/api/index/${k}/basic`, 60); } catch (e) { return { itemCode: k, error: String(e.message) }; } }) };
+    case 'candles': return { code: p.code, tf: tf_(p.tf), cs: candles_(p.code, p.tf, p.from) };
+    case 'minute': return { code: p.code, n: int_(p.n, 5, 1, 60), cs: minute_(p.code, int_(p.n, 5, 1, 60), int_(p.days, 5, 1, 10)) };
+    case 'multi': return multi_(p);
+    case 'market': return market_();
+    case 'group': return group_(p);
+    case 'orderbook': return orderbook_(p);
+    case 'disclosure': return { items: disclosures_(code_(p.code), int_(p.size, 20, 1, 50)) };
+    case 'disclosureBody': return disclosureBody_(p);
+    case 'sectorHist': return { days: sectorHist_() };
+    default: throw new Error('알 수 없는 요청: ' + p.a);
+  }
+}
+
+/* ── 입력 검사(정해 둔 값만) ── */
+function code_(c) { c = String(c || '').toUpperCase(); if (!/^[0-9A-Z]{6}$/.test(c)) throw new Error('종목코드가 6자리가 아닙니다'); return c; }
+function int_(v, d, lo, hi) { const n = parseInt(v, 10); return Math.max(lo, Math.min(hi, Number.isFinite(n) ? n : d)); }
+function tf_(t) { return ['day', 'week', 'month'].indexOf(t) >= 0 ? t : 'day'; }
+function ymd_(d) { return Utilities.formatDate(d, 'Asia/Seoul', 'yyyyMMdd'); }
+
+/* ── 받기 + 짧은 저장(같은 요청을 여러 번 하지 않게) ── */
+function getText_(url, ttl) {
+  const cache = CacheService.getScriptCache(), key = 'u' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, url));
+  const hit = ttl ? cache.get(key) : null;
+  if (hit) return hit;
+  let r, last;
+  for (let i = 0; i < 2; i++) { // 느리거나 잠깐 실패하면 한 번 더
+    try { r = UrlFetchApp.fetch(url, { muteHttpExceptions: true, headers: { 'User-Agent': UA, Referer: 'https://m.stock.naver.com/' } }); if (r.getResponseCode() === 200) break; last = '응답 ' + r.getResponseCode(); }
+    catch (e) { last = String(e.message || e); }
+    Utilities.sleep(700);
+  }
+  if (!r || r.getResponseCode() !== 200) throw new Error('네이버 시세를 못 받았습니다(' + last + ')');
+  const t = r.getContentText('UTF-8');
+  if (ttl && t.length < 95000) { try { cache.put(key, t, ttl); } catch (e) { /* 너무 크면 저장 안 함 */ } }
+  return t;
+}
+function getJson_(url, ttl) { return JSON.parse(getText_(url, ttl)); }
+const num_ = (s) => { const n = Number(String(s == null ? '' : s).replace(/[,+%]/g, '')); return Number.isFinite(n) ? n : null; };
+
+/* ── 순위(거래량·시가총액·상승·하락 등) ── */
+function rank_(p) {
+  const sort = SORTS.indexOf(p.sort) >= 0 ? p.sort : 'quantTop', mkt = MKTS.indexOf(p.mkt) >= 0 ? p.mkt : 'KOSPI';
+  const j = getJson_(`https://m.stock.naver.com/api/stocks/${sort}/${mkt}?page=${int_(p.page, 1, 1, 5)}&pageSize=${int_(p.size, 50, 5, 100)}`, 60);
+  return { sort, mkt, status: j.marketStatus, items: (j.stocks || []).map(item_) };
+}
+function item_(s) {
+  return { code: s.itemCode, name: s.stockName, type: s.stockEndType, price: num_(s.closePrice), chg: num_(s.compareToPreviousClosePrice), pct: num_(s.fluctuationsRatio),
+    vol: num_(s.accumulatedTradingVolume), valM: num_(s.accumulatedTradingValue), valText: s.accumulatedTradingValueKrwHangeul || '', capE: num_(s.marketValue), capText: s.marketValueHangeul || '',
+    trade: s.tradeStopType && s.tradeStopType.name, status: s.marketStatus };
+}
+
+/* ── 지금 가격(여러 종목 한 번에) ── */
+function quote_(p) {
+  const codes = String(p.codes || '').split(',').map((c) => c.trim()).filter(Boolean).slice(0, 40).map(code_);
+  if (!codes.length) throw new Error('종목코드가 없습니다');
+  const j = getJson_(`https://polling.finance.naver.com/api/realtime/domestic/stock/${codes.join(',')}`, 20);
+  return { items: (j.datas || []).map((d) => ({ code: d.itemCode, name: d.stockName, price: num_(d.closePrice), chg: num_(d.compareToPreviousClosePrice), pct: num_(d.fluctuationsRatio),
+    o: num_(d.openPrice), h: num_(d.highPrice), l: num_(d.lowPrice), vol: num_(d.accumulatedTradingVolume), valText: d.accumulatedTradingValue, status: d.marketStatus,
+    trade: d.tradeStopType && d.tradeStopType.name })) };
+}
+
+/* ── 일·주·월봉: [[시작 ms, 시, 고, 저, 종, 거래량], …] 오래된 것부터 ── */
+function candles_(code, tf, from) {
+  const c = String(code || '').toUpperCase(), isIdx = INDEX.indexOf(c) >= 0;
+  if (!isIdx) code_(c);
+  tf = tf_(tf);
+  const start = /^\d{8}$/.test(from || '') ? from : ymd_(new Date(Date.now() - (tf === 'day' ? 760 : tf === 'week' ? 2200 : 5500) * 86400000));
+  const url = `https://api.stock.naver.com/chart/domestic/${isIdx ? 'index' : 'item'}/${c}/${tf}?startDateTime=${start}0000&endDateTime=${ymd_(new Date())}2359`;
+  const a = JSON.parse(getText_(url, 300));
+  return a.map((k) => { const d = k.localDate; return [Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8)) - 9 * 3600e3, k.openPrice, k.highPrice, k.lowPrice, k.closePrice, k.accumulatedTradingVolume]; })
+    .filter((k) => k[1] > 0 && k[4] > 0);
+}
+
+/* ── 분봉: 1분봉을 받아 n분봉으로 묶어 보냄(정규장 09:00~15:30만, 시간외 제외) ── */
+function minute_(code, n, days) {
+  code_(code);
+  const from = ymd_(new Date(Date.now() - (days + 4) * 86400000));
+  const a = JSON.parse(getText_(`https://api.stock.naver.com/chart/domestic/item/${code}/minute?startDateTime=${from}0900&endDateTime=${ymd_(new Date())}1530`, 60));
+  const out = []; let cur = null, prevVol = null, prevDay = '';
+  for (const k of a) {
+    const s = k.localDateTime, day = s.slice(0, 8), hh = +s.slice(8, 10), mm = +s.slice(10, 12);
+    const mins = hh * 60 + mm;
+    if (day !== prevDay) { prevVol = null; prevDay = day; }
+    const cum = k.accumulatedTradingVolume, v = prevVol == null ? cum : Math.max(0, cum - prevVol); prevVol = cum; // 누적 거래량 → 1분 거래량
+    if (mins < 540 || mins >= 930 || !(k.currentPrice > 0)) continue;
+    const slot = Math.floor((mins - 540) / n) * n + 540;
+    const t = Date.UTC(+day.slice(0, 4), +day.slice(4, 6) - 1, +day.slice(6, 8), Math.floor(slot / 60), slot % 60) - 9 * 3600e3;
+    const o = k.openPrice || k.currentPrice, h = k.highPrice || k.currentPrice, l = k.lowPrice || k.currentPrice, c = k.currentPrice;
+    if (!cur || cur[0] !== t) { cur = [t, o, h, l, c, v]; out.push(cur); }
+    else { cur[2] = Math.max(cur[2], h); cur[3] = Math.min(cur[3], l); cur[4] = c; cur[5] += v; }
+  }
+  const keepFrom = Date.now() - days * 86400000 * 1.6;
+  return out.filter((k) => k[0] >= keepFrom || out.length < 400);
+}
+
+/* ── 스캐너용: 여러 종목 일봉을 한 번에(동시에 받음) ── */
+function multi_(p) {
+  const codes = String(p.codes || '').split(',').map((c) => c.trim()).filter(Boolean).slice(0, 60).map(code_);
+  const start = ymd_(new Date(Date.now() - int_(p.days, 200, 60, 400) * 86400000)), end = ymd_(new Date());
+  const cache = CacheService.getScriptCache(), res = {}, need = [];
+  codes.forEach((c) => { const hit = cache.get('m' + c + start); if (hit) res[c] = JSON.parse(hit); else need.push(c); });
+  for (let i = 0; i < need.length; i += 20) {
+    const part = need.slice(i, i + 20);
+    const rs = UrlFetchApp.fetchAll(part.map((c) => ({ url: `https://api.stock.naver.com/chart/domestic/item/${c}/day?startDateTime=${start}0000&endDateTime=${end}2359`, muteHttpExceptions: true, headers: { 'User-Agent': UA } })));
+    rs.forEach((r, k) => {
+      const c = part[k];
+      if (r.getResponseCode() !== 200) { res[c] = { error: '응답 ' + r.getResponseCode() }; return; }
+      try {
+        const cs = JSON.parse(r.getContentText('UTF-8')).map((x) => { const d = x.localDate; return [Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8)) - 9 * 3600e3, x.openPrice, x.highPrice, x.lowPrice, x.closePrice, x.accumulatedTradingVolume]; }).filter((x) => x[1] > 0);
+        res[c] = cs;
+        const s = JSON.stringify(cs); if (s.length < 95000) cache.put('m' + c + start, s, 600);
+      } catch (e) { res[c] = { error: '읽기 실패' }; }
+    });
+  }
+  return { days: int_(p.days, 200, 60, 400), data: res };
+}
+
+/* ── 시장 전체: 코스피·코스닥(지수·투자자별 순매수·프로그램·상승/하락 종목 수·거래대금) + 해외(나스닥 선물·미국 지수·환율·유가·미 국채) + 업종·테마 ── */
+const GLOBAL = [
+  ['nq', 'https://api.stock.naver.com/futures/NQcv1/basic', '나스닥100 선물'],
+  ['ixic', 'https://api.stock.naver.com/index/.IXIC/basic', '나스닥 종합'],
+  ['inx', 'https://api.stock.naver.com/index/.INX/basic', 'S&P 500'],
+  ['sox', 'https://api.stock.naver.com/index/.SOX/basic', '필라델피아 반도체'],
+  ['usdkrw', 'https://api.stock.naver.com/marketindex/exchange/FX_USDKRW', '원/달러'],
+  ['wti', 'https://api.stock.naver.com/marketindex/energy/CLcv1', 'WTI 유가'],
+  ['us10y', 'https://api.stock.naver.com/marketindex/bond/US10YT=RR', '미 국채 10년'],
+];
+function market_() {
+  const cache = CacheService.getScriptCache(), hit = cache.get('market2');
+  if (hit) return JSON.parse(hit);
+  const reqs = [
+    ['KOSPI', 'https://m.stock.naver.com/api/index/KOSPI/integration'], ['KOSDAQ', 'https://m.stock.naver.com/api/index/KOSDAQ/integration'],
+    ['KOSPIb', 'https://m.stock.naver.com/api/index/KOSPI/basic'], ['KOSDAQb', 'https://m.stock.naver.com/api/index/KOSDAQ/basic'],
+    ['industry', 'https://m.stock.naver.com/api/stocks/industry?page=1&pageSize=100'], ['theme', 'https://m.stock.naver.com/api/stocks/theme?page=1&pageSize=8'],
+  ].concat(GLOBAL.map((g) => [g[0], g[1]]));
+  const rs = UrlFetchApp.fetchAll(reqs.map((r) => ({ url: r[1], muteHttpExceptions: true, headers: { 'User-Agent': UA, Referer: 'https://m.stock.naver.com/' } })));
+  const J = {}; rs.forEach((r, i) => { if (r.getResponseCode() === 200) { try { J[reqs[i][0]] = JSON.parse(r.getContentText('UTF-8')); } catch (e) { /* 빠짐 */ } } });
+  const mk = (k) => {
+    const a = J[k], b = J[k + 'b']; if (!a && !b) return null;
+    const T = {}; ((a && a.totalInfos) || []).forEach((x) => { T[x.code] = x.value; });
+    const d = (a && a.dealTrendInfo) || {}, pg = (a && a.programTrendInfo) || {}, ud = (a && a.upDownStockInfo) || {};
+    return { name: (b && b.stockName) || k, close: num_(b && b.closePrice), chg: num_(b && b.compareToPreviousClosePrice), pct: num_(b && b.fluctuationsRatio), status: b && b.marketStatus,
+      bizdate: d.bizdate || null, personal: num_(d.personalValue), foreign: num_(d.foreignValue), inst: num_(d.institutionalValue), // 억 원
+      program: num_(pg.indexTotalReal), programNonArb: num_(pg.indexBiDifferenceReal), // 억 원
+      rise: num_(ud.riseCount), fall: num_(ud.fallCount), steady: num_(ud.steadyCount), upper: num_(ud.upperCount), lower: num_(ud.lowerCount),
+      valueM: num_(String(T.accumulatedTradingValue || '').replace(/[^\d,]/g, '')), hi52: num_(T.highPriceOf52Weeks), lo52: num_(T.lowPriceOf52Weeks) };
+  };
+  const glob = GLOBAL.map((g) => { const o0 = J[g[0]]; if (!o0) return { key: g[0], name: g[2], error: true }; const o = o0.exchangeInfo || o0;
+    return { key: g[0], name: g[2], price: num_(o.closePrice), chg: num_(o.compareToPreviousClosePrice != null ? o.compareToPreviousClosePrice : o.fluctuations), pct: num_(o.fluctuationsRatio), status: o.marketStatus, at: o.localTradedAt || null, delay: o.delayTimeName || '', month: o.month || '' }; });
+  const grp = (j) => ((j && j.groups) || []).map((g) => ({ no: g.no, name: g.name, pct: num_(g.changeRate), n: g.totalCount, rise: g.riseCount, fall: g.fallCount }));
+  const ind = grp(J.industry);
+  const out = { at: new Date().toISOString(), kospi: mk('KOSPI'), kosdaq: mk('KOSDAQ'), global: glob, sectorsUp: ind.slice(0, 6), sectorsDown: ind.slice(-6).reverse(), sectorCount: ind.length, themes: grp(J.theme) };
+  try { cache.put('market2', JSON.stringify(out), 60); } catch (e) { /* 저장 안 함 */ }
+  return out;
+}
+/* 업종(industry)·테마(theme) 하나의 종목들(등락률 순) */
+function group_(p) {
+  const kind = p.kind === 'theme' ? 'theme' : 'industry', no = int_(p.no, 0, 1, 99999);
+  const j = getJson_(`https://m.stock.naver.com/api/stocks/${kind}/${no}?page=1&pageSize=${int_(p.size, 30, 5, 60)}`, 120);
+  return { kind, no, items: (j.stocks || []).map(item_) };
+}
+
+/* ── 호가(5단계)·장전/시간외(NXT) 가격 ── */
+function orderbook_(p) {
+  const code = code_(p.code);
+  const rs = UrlFetchApp.fetchAll([`https://m.stock.naver.com/api/stock/${code}/askingPrice`, `https://polling.finance.naver.com/api/realtime/domestic/stock/${code}`].map((u) => ({ url: u, muteHttpExceptions: true, headers: { 'User-Agent': UA, Referer: 'https://m.stock.naver.com/' } })));
+  const J = rs.map((r) => { try { return r.getResponseCode() === 200 ? JSON.parse(r.getContentText('UTF-8')) : null; } catch (e) { return null; } });
+  const a = J[0] || {}, q = (J[1] && J[1].datas && J[1].datas[0]) || {}, om = q.overMarketPriceInfo || null;
+  const lv = (x) => ({ price: num_(x.price), qty: num_(x.count) });
+  return { code, sell: (a.sellInfo || []).map(lv), buy: (a.buyInfos || []).map(lv), totalSell: num_(a.totalSell), totalBuy: num_(a.totalBuy), prevClose: a.lastClosePrice || null,
+    session: q.marketSessionType || '', status: q.marketStatus || '', price: num_(q.closePrice), pct: num_(q.fluctuationsRatio), trade: q.tradeStopType && q.tradeStopType.name, tradable: q.tradableStatus,
+    over: om ? { type: om.tradingSessionType, status: om.overMarketStatus, price: num_(om.overPrice), pct: num_(om.fluctuationsRatio), chg: num_(om.compareToPreviousClosePrice), at: om.localTradedAt || null } : null,
+    integrated: q.integratedPriceInfo ? { vol: num_(q.integratedPriceInfo.accumulatedTradingVolumeRaw), value: num_(q.integratedPriceInfo.accumulatedTradingValueRaw) } : null };
+}
+
+/* ── 공시(거래소 시장조치 포함) ── */
+function disclosures_(code, size) {
+  return (getJson_(`https://m.stock.naver.com/api/stock/${code}/disclosure?pageSize=${size}&page=1`, 300) || []).map((d) => ({ id: d.disclosureId, title: d.title, datetime: d.datetime, author: d.author }));
+}
+function disclosureBody_(p) {
+  const code = code_(p.code), id = int_(p.id, 0, 1, 9e9);
+  const j = getJson_(`https://m.stock.naver.com/api/stock/${code}/disclosure/${id}`, 3600), d = (j && j.disclosure) || {};
+  const text = String(d.contents || '').replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<(br|\/p|\/div|\/tr|\/table|\/h\d)[^>]*>/gi, '\n').replace(/<\/t[dh]>/gi, ' | ').replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .split('\n').map((x) => x.replace(/\s+/g, ' ').replace(/(\s*\|\s*)+$/, '').trim()).filter((x) => x && x !== '|').join('\n');
+  return { code, id, datetime: d.datetime || null, text: text.slice(0, 6000) };
+}
+
+/* ═════════ 🔔 디스코드 알림 (10분마다 자동 실행) ═════════
+ * 처음 한 번: 편집기에서 '알림준비' 실행 → 권한 허용 → 실행 로그의 '앱 키'를 앱 🧮 도구 → 🔔 알림에 넣고 디스코드 웹훅 주소 저장.
+ * 앱이 보내는 요청은 앱 키가 맞아야 받는다(doPost). 웹훅 주소·앱 키는 스크립트 속성에만 저장(코드에 없음).
+ */
+const PROPS = () => PropertiesService.getScriptProperties();
+const kstNow_ = () => { const d = new Date(Date.now() + 9 * 3600e3); return { ymd: d.toISOString().slice(0, 10).replace(/-/g, ''), hm: d.getUTCHours() * 100 + d.getUTCMinutes(), dow: d.getUTCDay() }; };
+function getJ_(k, def) { try { const v = PROPS().getProperty(k); return v ? JSON.parse(v) : def; } catch (e) { return def; } }
+function setJ_(k, v) { PROPS().setProperty(k, JSON.stringify(v)); }
+
+function doPost(e) {
+  let out;
+  try {
+    const b = JSON.parse((e && e.postData && e.postData.contents) || '{}'), key = PROPS().getProperty('APP_KEY');
+    if (!key) throw new Error('알림 준비 전입니다 — 편집기에서 알림준비를 먼저 실행하세요');
+    if (b.key !== key) { out = { ok: false, error: 'denied' }; }
+    else {
+      switch (b.action) {
+        case 'status': out = status_(); break;
+        case 'setWebhook': {
+          const u = String(b.url || '').trim();
+          if (!/^https:\/\/(discord\.com|discordapp\.com)\/api\/webhooks\/\d+\/[\w-]+$/.test(u)) throw new Error('디스코드 웹훅 주소 모양이 아닙니다');
+          PROPS().setProperty('WEBHOOK', u); out = status_(); break;
+        }
+        case 'setAlerts': {
+          const rules = (Array.isArray(b.rules) ? b.rules : []).slice(0, 60).map(cleanRule_).filter(Boolean);
+          setJ_('ALERTS', rules);
+          setJ_('WATCH', (Array.isArray(b.watch) ? b.watch : []).filter((w) => w && /^[0-9A-Z]{6}$/.test(w.code)).slice(0, 40).map((w) => ({ code: w.code, name: String(w.name || '').slice(0, 30) })));
+          setJ_('OPTS', { disc: !(b.opts && b.opts.disc === false), warnOnly: !!(b.opts && b.opts.warnOnly) });
+          out = status_(); break;
+        }
+        case 'test': out = { sent: discord_('✅ **한국 주식 스캐너** 알림 연결 시험입니다.') }; break;
+        default: throw new Error('알 수 없는 요청');
+      }
+      if (out) out.ok = true;
+    }
+  } catch (err) { out = { ok: false, error: String(err && err.message || err) }; }
+  out.v = VERSION;
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+function cleanRule_(r) {
+  if (!r || !/^[0-9A-Z]{6}$/.test(r.code)) return null;
+  const type = ['above', 'below', 'score', 'cond'].indexOf(r.type) >= 0 ? r.type : null; if (!type) return null;
+  return { id: String(r.id || Utilities.getUuid()).slice(0, 40), code: r.code, name: String(r.name || '').slice(0, 30), type, v: Number(r.v) || 0, conds: (r.conds || []).filter((c) => KS.PRESETS[c]).slice(0, 9), once: r.once !== false, firedAt: r.firedAt || null };
+}
+function status_() {
+  const P = PROPS(), trig = ScriptApp.getProjectTriggers().some((t) => t.getHandlerFunction() === 'alertRun');
+  return { webhook: !!P.getProperty('WEBHOOK'), trigger: trig, rules: getJ_('ALERTS', []), watch: getJ_('WATCH', []), opts: getJ_('OPTS', {}), lastRun: P.getProperty('LAST_RUN') || null, lastErr: P.getProperty('LAST_ERR') || null, sectorDays: sectorHist_().length };
+}
+function discord_(text) {
+  const u = PROPS().getProperty('WEBHOOK'); if (!u) return false;
+  const chunks = []; let cur = '';
+  String(text).split('\n').forEach((l) => { if ((cur + '\n' + l).length > 1900) { chunks.push(cur); cur = l; } else cur = cur ? cur + '\n' + l : l; });
+  if (cur) chunks.push(cur);
+  let ok = true;
+  chunks.forEach((c) => { for (let i = 0; i < 2; i++) { const r = UrlFetchApp.fetch(u, { method: 'post', contentType: 'application/json', payload: JSON.stringify({ content: c }), muteHttpExceptions: true }); if (r.getResponseCode() < 300) return; if (r.getResponseCode() === 429) Utilities.sleep(1500); else { ok = false; return; } } });
+  return ok;
+}
+const fmtW_ = (x) => (x == null ? '-' : Math.round(x).toLocaleString('ko-KR'));
+
+/* 10분마다: ① 가격 도달 ② 새 공시(경고 공시는 강조) ③ 장 마감 뒤 하루 한 번 점수·조건 + 업종 기록 */
+function alertRun() {
+  const P = PROPS(), N = kstNow_();
+  try {
+    if (N.dow === 0 || N.dow === 6 || N.hm < 750 || N.hm > 2010) return; // 주말·밤에는 쉼
+    const rules = getJ_('ALERTS', []), watch = getJ_('WATCH', []), opts = getJ_('OPTS', { disc: true });
+    const msgs = []; let changed = false;
+    // ① 가격 도달(정규장 9:00~15:35, 10분 간격이라 순간 터치는 놓칠 수 있음)
+    const pr = rules.filter((r) => (r.type === 'above' || r.type === 'below') && !(r.once && r.firedAt));
+    if (pr.length && N.hm >= 900 && N.hm <= 1535) {
+      const q = {}; quote_({ codes: pr.map((r) => r.code).filter((c, i, a) => a.indexOf(c) === i).join(',') }).items.forEach((x) => { q[x.code] = x; });
+      pr.forEach((r) => { const x = q[r.code]; if (!x || !x.price) return;
+        if ((r.type === 'above' && x.price >= r.v) || (r.type === 'below' && x.price <= r.v)) {
+          msgs.push(`${r.type === 'above' ? '🔺' : '🔻'} **${r.name || r.code}** ${fmtW_(x.price)}원 (${x.pct > 0 ? '+' : ''}${x.pct}%) — 설정 ${fmtW_(r.v)}원 ${r.type === 'above' ? '이상' : '이하'} 도달`);
+          r.firedAt = new Date().toISOString(); changed = true; } });
+    }
+    // ② 새 공시(관심 종목 + 알림 종목)
+    if (opts.disc !== false) {
+      const names = {}; watch.concat(rules).forEach((w) => { if (w.name) names[w.code] = w.name; });
+      const codes = watch.map((w) => w.code).concat(rules.map((r) => r.code)).filter((c, i, a) => a.indexOf(c) === i).slice(0, 40);
+      const seen = getJ_('DISC_SEEN', {});
+      const rs = UrlFetchApp.fetchAll(codes.map((c) => ({ url: `https://m.stock.naver.com/api/stock/${c}/disclosure?pageSize=5&page=1`, muteHttpExceptions: true, headers: { 'User-Agent': UA } })));
+      rs.forEach((r, k) => {
+        const c = codes[k]; if (r.getResponseCode() !== 200) return;
+        let list; try { list = JSON.parse(r.getContentText('UTF-8')); } catch (e) { return; }
+        if (!list.length) return;
+        const last = seen[c] || 0, top = Math.max.apply(null, list.map((d) => d.disclosureId));
+        if (!last) { seen[c] = top; return; } // 처음 본 종목은 기준만 잡고 보내지 않음
+        list.filter((d) => d.disclosureId > last).reverse().forEach((d) => {
+          const cl = EV.classify(d.title); if (opts.warnOnly && cl.kind !== 'risk' && cl.kind !== 'caution') return;
+          const icon = { risk: '🚨', caution: '⚠️', dilution: '🟠', event: '📅', good: '🟢', release: '✅' }[cl.kind] || '📢';
+          msgs.push(`${icon} **${names[c] || c}** 공시 [${cl.label}] ${d.title}`); });
+        seen[c] = Math.max(last, top);
+      });
+      setJ_('DISC_SEEN', seen);
+    }
+    // ③ 장 마감 뒤 하루 한 번(15:45~)
+    if (N.hm >= 1545 && P.getProperty('DAILY_DONE') !== N.ymd) {
+      P.setProperty('DAILY_DONE', N.ymd);
+      try { sectorSnap_(N.ymd); } catch (e) { /* 업종 기록 실패는 넘어감 */ }
+      const today = new Date().toISOString().slice(0, 10);
+      const dr = rules.filter((r) => (r.type === 'score' || r.type === 'cond') && !(r.once && r.firedAt));
+      if (dr.length) {
+        const d = multi_({ codes: dr.map((r) => r.code).filter((c, i, a) => a.indexOf(c) === i).join(','), days: 330 }).data;
+        dr.forEach((r) => {
+          const a = d[r.code]; if (!Array.isArray(a) || a.length < 130) return;
+          const cs = a.map((k) => ({ t: k[0], o: k[1], h: k[2], l: k[3], c: k[4], v: k[5] })), I = KS.ind(cs), i = cs.length - 1;
+          if (r.type === 'score') { const s = KS.techScore(cs, I, i).score; if (s >= r.v) { msgs.push(`🎯 **${r.name || r.code}** 진입 점수 ${s}점(${KS.grade(s).g}) — 설정 ${r.v}점 이상 · 종가 ${fmtW_(cs[i].c)}원`); r.firedAt = today; changed = true; } }
+          else { const m = KS.matches(cs, I).filter((c) => !r.conds.length || r.conds.indexOf(c) >= 0); if (m.length) { msgs.push(`🔍 **${r.name || r.code}** 조건 일치: ${m.map((c) => KS.PRESETS[c].name).join(', ')} · 종가 ${fmtW_(cs[i].c)}원`); r.firedAt = today; changed = true; } }
+        });
+      }
+    }
+    if (changed) setJ_('ALERTS', rules);
+    if (msgs.length) discord_(`🇰🇷 **한국 주식 알림** ${Utilities.formatDate(new Date(), 'Asia/Seoul', 'M/d HH:mm')}\n` + msgs.join('\n'));
+    P.setProperty('LAST_RUN', new Date().toISOString()); P.deleteProperty('LAST_ERR');
+  } catch (err) { P.setProperty('LAST_ERR', new Date().toISOString() + ' ' + String(err && err.message || err)); }
+}
+
+/* 업종 등락 하루 기록(최근 40거래일) — 며칠째 강한/약한 업종인지 보려고 */
+function sectorSnap_(ymd) {
+  const j = getJson_('https://m.stock.naver.com/api/stocks/industry?page=1&pageSize=100', 0), map = {};
+  (j.groups || []).forEach((g) => { map[g.no] = [g.name, num_(g.changeRate)]; });
+  const P = PROPS(); P.setProperty('SEC_' + ymd, JSON.stringify(map));
+  const keys = Object.keys(P.getProperties()).filter((k) => /^SEC_\d{8}$/.test(k)).sort();
+  keys.slice(0, Math.max(0, keys.length - 40)).forEach((k) => P.deleteProperty(k));
+}
+function sectorHist_() {
+  const all = PROPS().getProperties();
+  return Object.keys(all).filter((k) => /^SEC_\d{8}$/.test(k)).sort().map((k) => { try { return { d: k.slice(4), s: JSON.parse(all[k]) }; } catch (e) { return null; } }).filter(Boolean);
+}
+
+/** 처음 한 번 편집기에서 실행: 10분마다 알림 확인을 켜고, 앱에 넣을 '앱 키'를 만든다(실행 로그에 나옴). 오늘 업종 기록도 하나 남김 */
+function 알림준비() {
+  const P = PROPS();
+  if (!P.getProperty('APP_KEY')) P.setProperty('APP_KEY', Utilities.getUuid().replace(/-/g, '').slice(0, 20));
+  ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'alertRun').forEach((t) => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('alertRun').timeBased().everyMinutes(10).create();
+  try { sectorSnap_(kstNow_().ymd); } catch (e) { Logger.log('업종 기록 실패: ' + e.message); }
+  Logger.log('✅ 알림 준비 끝. 앱 🧮 도구 → 🔔 알림 칸에 이 앱 키를 넣으세요: ' + P.getProperty('APP_KEY'));
+}
+/** 알림 끄기(10분 실행 멈춤) */
+function 알림끄기() { ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'alertRun').forEach((t) => ScriptApp.deleteTrigger(t)); Logger.log('알림을 껐습니다'); }
+
+/** 편집기에서 실행해 보기: 로그에 삼성전자 일봉 수·지금 가격이 나오면 정상 */
+function 연결확인() {
+  Logger.log('일봉 ' + candles_('005930', 'day').length + '개');
+  Logger.log(JSON.stringify(quote_({ codes: '005930' }).items[0]));
+  Logger.log('거래량 상위 ' + rank_({ sort: 'quantTop', mkt: 'KOSPI', size: 5 }).items.map((x) => x.name).join(', '));
+}

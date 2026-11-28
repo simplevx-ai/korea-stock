@@ -35,6 +35,7 @@ async function viewStock(code, tf) {
       <div class="muted" style="font-size:12px;margin-top:4px">${Q.status === 'OPEN' ? '장중 — 오늘 봉은 아직 진행 중이라 점수가 바뀔 수 있음' : `기준: ${kDate(last.t)} 종가`}${Q.valText ? ` · 거래대금 ${esc(Q.valText)}` : ''}</div>
       <div class="row wrap" style="margin-top:8px"><button class="btn small" id="s_watch" type="button">${inWatch ? '⭐ 관심 빼기' : '☆ 관심 추가'}</button><a class="btn small" href="#/bt/${code}">🧪 백테스트</a><a class="btn small" href="#/t/calc/${code}">🧮 계산기</a><a class="btn small" href="https://m.stock.naver.com/domestic/stock/${code}/total" target="_blank" rel="noopener">네이버에서 보기</a></div></div>
 
+    <div id="s_warn"></div>
     <div class="card"><div class="chips">${CTF.map(([k, n]) => `<a class="chip${k === tf ? ' on' : ''}" href="#/c/${code}/${k}">${n}</a>`).join('')}</div>
       <canvas id="s_cv" class="chart" aria-label="캔들 차트"></canvas>
       <div class="legend"><span style="color:#E8A317">━ 5일</span><span style="color:#D64545">━ 20일</span><span style="color:#1F9D63">━ 60일</span><span style="color:#8E5CF0">━ 120일</span><span style="color:#888">┅ 볼린저</span><span style="color:#E8A317">▮ 매물대 최다</span></div>
@@ -60,6 +61,8 @@ async function viewStock(code, tf) {
         <span class="muted" style="font-size:12px">1차 목표에서 40% 정리한 뒤 남은 물량의 손절을 평균 단가로 올리는 방식(본전 지키기). 수수료 0.015%·세금 0.20% 반영.</span></div>
       <div class="muted" style="font-size:12px;margin-top:6px">⏱ 타이밍: 1차는 검토 구간에 들어오고 <b>양봉 마감</b>(종가가 시가보다 위)일 때, 2·3차는 더 내려와도 손절선 위에서 버틸 때만. 점수가 45점 아래이거나 코스피가 60일선 아래면 금액을 줄이는 게 보수적입니다.</div></div>
 
+    <div id="s_ob"></div>
+    <div id="s_alert"></div>
     <div class="card"><h2>📦 보유 중이라면 — 정리 점검</h2>
       <div class="row" style="gap:12px">${sellDot(SS.score)}<div style="font-size:14px">${SS.score >= 60 ? '<b>정리 신호가 많음</b> — 일부 이익 실현·손절 점검' : SS.score >= 35 ? '<b>주의</b> — 추세가 약해지는 조건이 있음' : '<b>보유 유지 쪽</b> — 큰 정리 신호 없음'}<div class="muted" style="font-size:12px">${esc(SS.why.join(' · ') || '해당 없음')}</div></div></div></div>
 
@@ -70,12 +73,14 @@ async function viewStock(code, tf) {
 
     ${info ? `<div class="card"><h2>🏢 기업 정보</h2>${companyHtml(info, price)}</div>` : ''}
 
+    <div id="s_disc"></div>
     ${news && news.length ? `<div class="card"><h2>📰 종목 뉴스</h2>${newsList(news)}</div>` : ''}
     ${LEGAL}`;
 
-  $('#s_watch').onclick = async () => { const w = await getWatch(); await KV.set('watch', inWatch ? w.filter((x) => x.code !== code) : [...w, { code, name }]); toast(inWatch ? '관심에서 뺐습니다' : '관심에 추가했습니다'); viewStock(code, tf); };
+  $('#s_watch').onclick = async () => { const w = await getWatch(); await KV.set('watch', inWatch ? w.filter((x) => x.code !== code) : [...w, { code, name }]); toast(inWatch ? '관심에서 뺐습니다' : '관심에 추가했습니다'); syncAlerts(true); viewStock(code, tf); };
   $('#s_budget').onchange = async (e) => { const v = Math.max(100000, Number(e.target.value) || 0); await KV.set('budget', v); viewStock(code, tf); };
 
+  stockExtras(code, name, P, price, live); // 호가·경고·공시·일정·알림(view-extra.js) — 늦게 와도 위 내용은 먼저 보임
   // 차트(선택한 봉)
   const cv = $('#s_cv');
   const draw = (c, label) => { if (!live()) return; drawKChart(cv, c); $('#s_cvmsg').textContent = `${label} · 최근 ${Math.min(c.length, 120)}봉 · 빨강=오름 파랑=내림`; };
