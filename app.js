@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 const DEFAULT_RELAY = 'https://script.google.com/macros/s/AKfycbxrf7qnRQg1GLyMW9zk_jSWHM_3GIXLOBvT3NaUZT6Tk8cNqQmxBeSZzbP1kBj2vjKd/exec'; // 배포한 중계 주소(키 없음, 공개돼도 정해 둔 네이버 시세만 돌려줌)
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
@@ -239,7 +239,7 @@ async function viewTools(code, calcOnly) {
         <button class="btn" id="t_code" type="button">📋 중계 코드 복사</button></details></div>
     <div class="card"><h2>📚 시세·데이터 출처 검토</h2><div class="md">${API_REVIEW}</div></div>
     <div class="card"><h2>ℹ️ 앱 정보</h2><div class="muted" style="font-size:13px;line-height:1.6">한국 주식 스캐너 v${APP_VERSION} · 백테스트 전략 ${esc(STRATS.VERSION)}<br>시세는 네이버 증권(비공식 주소)을 내 구글 스크립트가 대신 받아 옵니다. 네이버가 주소를 바꾸면 멈출 수 있습니다.<br>매도 세금(2026년): 코스피 0.20%(거래세 0.05%+농특세 0.15%) · 코스닥 0.20%. 수수료는 증권사마다 다름(기본 0.015%로 계산).<br>점수·가격대·계획은 정해 둔 규칙의 계산 결과이며 매매 권유가 아닙니다. 자동 주문 기능은 없습니다.</div>
-      <button class="btn small" type="button" id="t_upd" style="margin-top:8px">🔄 새 버전 확인</button></div>`}`;
+      ${updButton(APP_VERSION)}</div>`}`;
   renderCalc($('#calcBody'), code);
   if ($('#t_alert')) renderAlertTools($('#t_alert'));
   if (calcOnly) return;
@@ -251,7 +251,6 @@ async function viewTools(code, calcOnly) {
     catch (e) { m.innerHTML = `<span style="color:var(--red)">❌ ${esc(e.message)}</span>`; }
   };
   $('#t_code').onclick = async () => { try { const t = await (await fetch('relay/Code.gs', { cache: 'no-cache' })).text(); await navigator.clipboard.writeText(t); toast('중계 코드를 복사했습니다'); } catch { toast('복사하지 못했습니다'); } };
-  $('#t_upd').onclick = async () => { try { const r = await navigator.serviceWorker?.getRegistration(); await r?.update(); toast('확인했습니다. 새 버전이 있으면 다시 열 때 바뀝니다'); } catch { toast('확인하지 못했습니다'); } };
 }
 
 const API_REVIEW = `
