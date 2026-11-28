@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0B2A4A">
+  <meta name="description" content="한국 주식 스캐너 — 코스피·코스닥 스캐너(조건검색), 차트·매물대, 모든 기술 지표, 진입 점수·과거 같은 점수 결과, 분할 매수·매도 계획, 외국인·기관 수급, 뉴스, 백테스트, 모의 수익 계산기 (공부용, 자동 주문 없음)">
+  <title>한국 주식 스캐너</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="ks.css">
+</head>
+<body>
+  <header class="top">
+    <button class="back" id="backBtn" aria-label="뒤로" hidden>‹</button>
+    <h1 id="title">한국 주식 스캐너</h1>
+  </header>
+  <main id="view" aria-live="polite"></main>
+  <nav class="tabs" aria-label="메뉴">
+    <a href="#/" data-tab="scan"><span>📊</span>스캐너</a>
+    <a href="#/w" data-tab="watch"><span>⭐</span>관심</a>
+    <a href="#/c/005930" data-tab="chart"><span>📈</span>분석</a>
+    <a href="#/n" data-tab="news"><span>📰</span>시장·뉴스</a>
+    <a href="#/bt" data-tab="bt"><span>🧪</span>백테스트</a>
+    <a href="#/t" data-tab="tools"><span>🧮</span>도구</a>
+  </nav>
+  <div id="toast" role="status"></div>
+  <script src="net.js"></script>
+  <script src="scan.js"></script>
+  <script src="zones.js"></script>
+  <script src="levels.js"></script>
+  <script src="signal.js"></script>
+  <script src="strategies.js"></script>
+  <script src="backtest.js"></script>
+  <script src="app.js"></script>
+  <script src="view-stock.js"></script>
+  <script src="view-bt.js"></script>
+</body>
+</html>

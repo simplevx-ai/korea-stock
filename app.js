@@ -1,0 +1,309 @@
+/* 한국 주식 스캐너 — 코스피·코스닥 전용 (공부용, 자동 주문 없음)
+ * 화면: 📊 스캐너 · ⭐ 관심 · 📈 분석(view-stock.js) · 📰 시장·뉴스 · 🧪 백테스트(view-bt.js) · 🧮 도구
+ * 시세: 네이버 증권(비공식) — 웹 앱에서 바로 부르면 막혀서(CORS) 내 구글 Apps Script 중계(relay/Code.gs)를 거친다. 키 없음.
+ * 계산: signal.js(지표·점수·분할 계획·조건검색) · zones.js(검토 구간) · levels.js(매물대) · strategies.js·backtest.js(백테스트)
+ */
+'use strict';
+
+const APP_VERSION = '1.0.0';
+const DEFAULT_RELAY = ''; // 배포한 중계 주소(키 없음, 공개돼도 정해 둔 네이버 시세만 돌려줌)
+
+/* ───────── 저장(IndexedDB 키-값) ───────── */
+const KV = (() => {
+  let dbp = null;
+  const open = () => dbp || (dbp = new Promise((res, rej) => { const r = indexedDB.open('ksdb', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }));
+  const tx = async (mode, fn) => { const d = await open(); return new Promise((res, rej) => { const t = d.transaction('kv', mode); const q = fn(t.objectStore('kv')); t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); }); };
+  return { get: async (k, def) => { try { const v = await tx('readonly', (s) => s.get(k)); return v === undefined ? def : v; } catch { return def; } }, set: (k, v) => tx('readwrite', (s) => s.put(v, k)) };
+})();
+
+/* ───────── 도우미 ───────── */
+const $ = (s, el = document) => el.querySelector(s);
+const view = () => $('#view');
+let viewGen = 0;
+const takeView = () => { const g = ++viewGen; return () => g === viewGen; }; // 늦게 끝난 화면이 새 화면을 덮지 않게
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const won = (x) => (x == null || !Number.isFinite(x) ? '-' : Math.round(x).toLocaleString('ko-KR'));
+const wonT = (x) => (x == null || !Number.isFinite(x) ? '-' : Math.abs(x) >= 1e8 ? (x / 1e8).toFixed(Math.abs(x) >= 1e10 ? 0 : 1) + '억 원' : Math.abs(x) >= 1e4 ? Math.round(x / 1e4).toLocaleString('ko-KR') + '만 원' : Math.round(x).toLocaleString('ko-KR') + '원');
+const pct = (x, d = 2) => (x == null || !Number.isFinite(x) ? '-' : `${x > 0 ? '+' : ''}${x.toFixed(d)}%`);
+const updn = (x) => (x > 0 ? 'up' : x < 0 ? 'dn' : '');
+const kDate = (t) => new Date(t).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric' });
+const kDateY = (t) => { const d = new Date(t + 9 * 3600e3); return `${String(d.getUTCFullYear()).slice(2)}.${d.getUTCMonth() + 1}.${d.getUTCDate()}`; };
+const kTime = (t) => new Date(t).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const ymd = (d) => new Date(d.getTime() + 9 * 3600e3).toISOString().slice(0, 10).replace(/-/g, '');
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2600); }
+function setTitle(t, back) { $('#title').textContent = t; $('#backBtn').hidden = !back; }
+const loading = (t) => `<div class="empty"><div class="spin"></div>${esc(t || '불러오는 중…')}</div>`;
+const errBox = (e, retry) => `<div class="card errbox">⚠️ ${esc(e.message || e)}${retry ? '<br><button class="btn small" type="button" onclick="render()">다시 시도</button>' : ''}</div>`;
+const scoreDot = (s, big) => { const g = KS.grade(s); return `<span class="sdot ${g.cls}${big ? ' big' : ''}" title="${esc(g.g)}">${s}</span>`; };
+const LEGAL = '<div class="legal">규칙으로 계산한 결과입니다(공부용). 매매 권유가 아니며 자동 주문은 없습니다. 시세: 네이버 증권(비공식, 지연·오류 가능).</div>';
+
+/* ───────── 시세 중계(내 구글 Apps Script) ───────── */
+const memo = new Map();
+async function relayUrl() { const u = (await KV.get('relay', '')) || DEFAULT_RELAY; return u.trim(); }
+async function api(a, params, ttl = 60e3) {
+  const url = await relayUrl();
+  if (!url) throw new Error('🧮 도구 → ⚙️ 시세 중계 주소를 먼저 넣어 주세요(설치 방법도 거기 있어요)');
+  const q = new URLSearchParams({ a, ...(params || {}) }).toString(), key = q;
+  const hit = memo.get(key);
+  if (hit && Date.now() - hit.t < ttl) return hit.d;
+  let r; try { r = await fetch(`${url}${url.includes('?') ? '&' : '?'}${q}`); } catch { throw new Error('시세 중계에 연결하지 못했습니다(인터넷·중계 주소 확인)'); }
+  let d; try { d = JSON.parse(await r.text()); } catch { throw new Error('중계 응답을 읽지 못했습니다(중계 배포 설정이 "모든 사용자"인지 확인)'); }
+  if (!d.ok) throw new Error(d.error || '시세를 못 받았습니다');
+  memo.set(key, { t: Date.now(), d });
+  return d;
+}
+const toCs = (a) => (a || []).map((k) => ({ t: k[0], o: k[1], h: k[2], l: k[3], c: k[4], v: k[5] }));
+async function daily(code, years) {
+  const from = years ? ymd(new Date(Date.now() - (years * 365 + 200) * 86400e3)) : '';
+  const d = await api('candles', { code, tf: 'day', ...(from ? { from } : {}) }, 5 * 60e3);
+  return toCs(d.cs);
+}
+
+/* ───────── 라우터 ───────── */
+const routes = [
+  [/^#\/?$/, 'scan', () => viewScan()],
+  [/^#\/w$/, 'watch', () => viewWatch()],
+  [/^#\/c\/([0-9A-Z]{6})(?:\/(\w+))?$/, 'chart', (m) => viewStock(m[1], m[2])],
+  [/^#\/n$/, 'news', () => viewNews()],
+  [/^#\/bt(?:\/([0-9A-Z]{6}))?$/, 'bt', (m) => viewBt(m[1])],
+  [/^#\/t$/, 'tools', () => viewTools()],
+  [/^#\/t\/calc(?:\/([0-9A-Z]{6}))?$/, 'tools', (m) => viewTools(m[1] || '', true)],
+];
+async function render() {
+  const h = (location.hash || '#/').split('?')[0];
+  for (const [re, tab, fn] of routes) {
+    const m = h.match(re);
+    if (m) {
+      document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
+      if (tab === 'chart') { const last = m[1]; KV.set('lastCode', last); $('.tabs a[data-tab=chart]').href = '#/c/' + last; }
+      try { await fn(m); } catch (e) { console.error(e); view().innerHTML = errBox(e, true); }
+      return;
+    }
+  }
+  location.hash = '#/';
+}
+window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+$('#backBtn').addEventListener('click', () => (history.length > 1 ? history.back() : (location.hash = '#/')));
+
+/* ═════════ 📊 스캐너 ═════════ */
+const SORTS = [['quantTop', '거래량 상위'], ['marketValue', '시가총액'], ['up', '상승률'], ['down', '하락률'], ['searchTop', '많이 찾는']];
+let lastScan = null;
+async function viewScan() {
+  setTitle('한국 주식 스캐너');
+  const live = takeView();
+  const S = Object.assign({ mkt: 'KOSPI', sort: 'quantTop', noEtf: true, minVal: true, conds: [], mode: 'or', n: 40 }, await KV.get('scanOpt', {}));
+  const chip = (on, attr, label) => `<button class="chip${on ? ' on' : ''}" type="button" ${attr}>${label}</button>`;
+  view().innerHTML = `
+    <div class="card"><div class="chips">${['KOSPI', 'KOSDAQ'].map((m) => chip(S.mkt === m, `data-mkt="${m}"`, m === 'KOSPI' ? '코스피' : '코스닥')).join('')}</div>
+      <div class="chips">${SORTS.map(([k, n]) => chip(S.sort === k, `data-sort="${k}"`, n)).join('')}</div>
+      <div class="chips">${chip(S.noEtf, 'data-tg="noEtf"', 'ETF·ETN 빼기')}${chip(S.minVal, 'data-tg="minVal"', '거래대금 30억 미만 빼기')}</div>
+      <div class="muted" style="font-size:13px;margin:4px 0">조건검색 (고르면 맞는 종목만 · 안 고르면 전부 점수순)</div>
+      <div class="chips wrapchips">${Object.entries(KS.PRESETS).map(([k, p]) => chip(S.conds.includes(k), `data-cond="${k}"`, esc(p.name))).join('')}</div>
+      ${S.conds.length > 1 ? `<div class="chips">${chip(S.mode === 'or', 'data-mode="or"', '하나라도 맞으면')}${chip(S.mode === 'and', 'data-mode="and"', '모두 맞아야')}</div>` : ''}
+      <button class="btn primary block" id="sc_go" type="button">🔍 스캔 (상위 ${S.n}종목 일봉 계산)</button></div>
+    <div id="sc_out">${lastScan && lastScan.key === JSON.stringify([S.mkt, S.sort, S.noEtf, S.minVal]) ? '' : '<div class="empty">🔍 스캔을 누르면 목록 종목의 일봉으로 진입 점수와 조건을 계산합니다.</div>'}</div>${LEGAL}`;
+  const save = async () => { await KV.set('scanOpt', S); viewScan(); };
+  view().querySelectorAll('[data-mkt]').forEach((b) => (b.onclick = () => { S.mkt = b.dataset.mkt; save(); }));
+  view().querySelectorAll('[data-sort]').forEach((b) => (b.onclick = () => { S.sort = b.dataset.sort; save(); }));
+  view().querySelectorAll('[data-tg]').forEach((b) => (b.onclick = () => { S[b.dataset.tg] = !S[b.dataset.tg]; save(); }));
+  view().querySelectorAll('[data-mode]').forEach((b) => (b.onclick = () => { S.mode = b.dataset.mode; save(); }));
+  view().querySelectorAll('[data-cond]').forEach((b) => (b.onclick = () => { const k = b.dataset.cond; S.conds = S.conds.includes(k) ? S.conds.filter((x) => x !== k) : [...S.conds, k]; KV.set('scanOpt', S); b.classList.toggle('on'); if (lastScan) drawScan(S); }));
+  $('#sc_go').onclick = () => runScan(S, live);
+  if (lastScan && lastScan.key === JSON.stringify([S.mkt, S.sort, S.noEtf, S.minVal])) drawScan(S);
+}
+async function runScan(S, live) {
+  const out = $('#sc_out'); out.innerHTML = loading('순위 목록을 받는 중…');
+  try {
+    // ETF가 많이 섞인 목록(거래량 상위 등)은 거르고 나면 모자라서 다음 쪽(100개씩, 최대 3쪽)까지 받음
+    let items = [], r = null; const dropped = { etf: 0, val: 0 };
+    for (let page = 1; page <= 3 && items.length < S.n; page++) {
+      r = await api('rank', { sort: S.sort, mkt: S.mkt, size: 100, page }, 60e3);
+      let got = r.items.filter((x) => x.trade !== 'HALT' && x.trade !== 'SUSPENSION' && x.price > 0);
+      if (S.noEtf) got = got.filter((x) => { const k = x.type === 'stock'; if (!k) dropped.etf++; return k; });
+      if (S.minVal) got = got.filter((x) => { const k = (x.valM || 0) >= 3000; if (!k) dropped.val++; return k; });
+      items = items.concat(got.filter((x) => !items.some((y) => y.code === x.code)));
+      if (r.items.length < 100) break;
+    }
+    items = items.slice(0, S.n);
+    if (!live()) return;
+    out.innerHTML = loading(`${items.length}종목 일봉을 받아 계산하는 중… (처음엔 20~30초)`);
+    const d = await api('multi', { codes: items.map((x) => x.code).join(','), days: 330 }, 10 * 60e3);
+    const rows = items.map((x) => {
+      const cs = toCs(d.data[x.code]);
+      if (!Array.isArray(d.data[x.code]) || cs.length < 130) return { ...x, err: '일봉 부족' };
+      const I = KS.ind(cs), i = cs.length - 1, s = KS.techScore(cs, I, i);
+      return { ...x, score: s.score, parts: s.parts, conds: KS.matches(cs, I), sell: KS.sellScore(cs, I).score, rsi: I.rsi[i], vr: I.v20[i] ? cs[i].v / I.v20[i] : null };
+    });
+    lastScan = { key: JSON.stringify([S.mkt, S.sort, S.noEtf, S.minVal]), at: Date.now(), rows, dropped, status: r.status };
+    if (live()) drawScan(S);
+  } catch (e) { if (live()) out.innerHTML = errBox(e); }
+}
+function drawScan(S) {
+  const out = $('#sc_out'); if (!out || !lastScan) return;
+  let rows = lastScan.rows.filter((x) => !x.err);
+  if (S.conds.length) rows = rows.filter((x) => (S.mode === 'and' ? S.conds.every((c) => x.conds.includes(c)) : S.conds.some((c) => x.conds.includes(c))));
+  rows.sort((a, b) => b.score - a.score);
+  const D = lastScan.dropped;
+  out.innerHTML = `<div class="muted" style="font-size:12px;margin:0 2px 6px">${kTime(lastScan.at)} 계산 · ${lastScan.status === 'CLOSE' ? '장 마감 기준' : '장중(마지막 봉은 진행 중)'} · ${rows.length}종목 표시${D.etf ? ` · ETF ${D.etf}개 뺌` : ''}${D.val ? ` · 거래대금 작은 ${D.val}개 뺌` : ''}</div>
+    ${rows.map((x) => `<a class="item scrowk" href="#/c/${x.code}">
+      <div class="row spread"><div class="row" style="gap:10px;min-width:0">${scoreDot(x.score)}<div style="min-width:0"><div class="t ellip">${esc(x.name)} <span class="muted" style="font-size:12px">${x.code}</span></div>
+        <div class="muted" style="font-size:12px">거래대금 ${esc(x.valText || '-')}${x.vr ? ` · 거래량 ${x.vr.toFixed(1)}배` : ''}${x.rsi != null ? ` · RSI ${x.rsi.toFixed(0)}` : ''}</div></div></div>
+        <div style="text-align:right;flex:none"><b>${won(x.price)}</b><div class="${updn(x.pct)}" style="font-size:13px;font-weight:700">${pct(x.pct)}</div></div></div>
+      ${x.conds.length || x.sell >= 50 ? `<div class="chips" style="margin:6px 0 0;padding:0;flex-wrap:wrap">${x.conds.map((c) => `<span class="cbadge${S.conds.includes(c) ? ' hit' : ''}">${esc(KS.PRESETS[c].name)}</span>`).join('')}${x.sell >= 50 ? `<span class="cbadge warn">보유 중이면 정리 점검 ${x.sell}</span>` : ''}</div>` : ''}</a>`).join('') || '<div class="empty">조건에 맞는 종목이 없습니다. 조건을 줄이거나 다른 목록을 골라 보세요.</div>'}
+    ${lastScan.rows.some((x) => x.err) ? `<div class="muted" style="font-size:12px">일봉이 모자라 뺀 종목(신규 상장 등): ${lastScan.rows.filter((x) => x.err).map((x) => esc(x.name)).join(', ')}</div>` : ''}`;
+}
+
+/* ═════════ ⭐ 관심 ═════════ */
+const DEF_WATCH = [{ code: '005930', name: '삼성전자' }, { code: '000660', name: 'SK하이닉스' }];
+async function getWatch() { return await KV.get('watch', DEF_WATCH); }
+async function viewWatch() {
+  setTitle('관심 종목');
+  const live = takeView();
+  const W = await getWatch();
+  view().innerHTML = `<div class="card"><div class="row"><input id="w_q" placeholder="종목 이름 또는 6자리 코드 (예: 삼성전자, 005930)" style="flex:1"><button class="btn primary" id="w_find" type="button">찾기</button></div>
+      <div class="muted" style="font-size:12px;margin-top:4px">이름은 완전한 단어로 찾아야 잘 나옵니다(‘하이닉’ ✕ → ‘하이닉스’ ○)</div><div id="w_res"></div></div>
+    <div id="w_list">${W.length ? loading('지금 가격과 점수를 계산하는 중…') : '<div class="empty">관심 종목이 없습니다. 위에서 찾아 추가하세요.</div>'}</div>${LEGAL}`;
+  const find = async () => {
+    const q = $('#w_q').value.trim(); if (!q) return;
+    const box = $('#w_res'); box.innerHTML = loading('찾는 중…');
+    try {
+      const items = /^\d{6}$/.test(q) ? [{ code: q, name: (await api('quote', { codes: q })).items[0]?.name || q, mkt: '' }] : (await api('search', { q }, 3600e3)).items;
+      box.innerHTML = items.length ? items.map((x) => `<div class="row spread srow"><a href="#/c/${x.code}">${esc(x.name)} <span class="muted">${x.code} ${esc(x.mkt || '')}</span></a><button class="btn small" data-add="${x.code}" data-name="${esc(x.name)}" type="button">⭐ 추가</button></div>`).join('') : '<div class="muted">찾은 종목이 없습니다.</div>';
+      box.querySelectorAll('[data-add]').forEach((b) => (b.onclick = async () => { const w = await getWatch(); if (!w.some((x) => x.code === b.dataset.add)) { w.push({ code: b.dataset.add, name: b.dataset.name }); await KV.set('watch', w); } toast('관심에 추가했습니다'); viewWatch(); }));
+    } catch (e) { box.innerHTML = errBox(e); }
+  };
+  $('#w_find').onclick = find; $('#w_q').onkeydown = (e) => { if (e.key === 'Enter') find(); };
+  if (!W.length) return;
+  try {
+    const [q, m] = await Promise.all([api('quote', { codes: W.map((x) => x.code).join(',') }, 20e3), api('multi', { codes: W.map((x) => x.code).join(','), days: 330 }, 10 * 60e3)]);
+    if (!live()) return;
+    const qs = new Map(q.items.map((x) => [x.code, x]));
+    $('#w_list').innerHTML = W.map((w) => {
+      const x = qs.get(w.code) || {}, cs = toCs(m.data[w.code]);
+      let sc = null, cond = [], sell = null;
+      if (cs.length >= 130) { const I = KS.ind(cs); sc = KS.techScore(cs, I, cs.length - 1).score; cond = KS.matches(cs, I); sell = KS.sellScore(cs, I).score; }
+      return `<div class="item"><div class="row spread"><a class="row" style="gap:10px;min-width:0;color:inherit;text-decoration:none" href="#/c/${w.code}">${sc != null ? scoreDot(sc) : '<span class="sdot">-</span>'}<div style="min-width:0"><div class="t ellip">${esc(x.name || w.name)}</div><div class="muted" style="font-size:12px">${w.code}${x.valText ? ' · 거래대금 ' + esc(x.valText) : ''}${sell != null && sell >= 50 ? ' · <b style="color:var(--red)">정리 점검 ' + sell + '</b>' : ''}</div></div></a>
+        <div class="row" style="flex:none"><div style="text-align:right"><b>${won(x.price)}</b><div class="${updn(x.pct)}" style="font-size:13px;font-weight:700">${pct(x.pct)}</div></div><button class="btn small" data-del="${w.code}" type="button" aria-label="빼기">✕</button></div></div>
+        ${cond.length ? `<div class="chips" style="margin:6px 0 0;padding:0;flex-wrap:wrap">${cond.map((c) => `<span class="cbadge">${esc(KS.PRESETS[c].name)}</span>`).join('')}</div>` : ''}</div>`;
+    }).join('');
+    view().querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => { await KV.set('watch', (await getWatch()).filter((x) => x.code !== b.dataset.del)); viewWatch(); }));
+  } catch (e) { if (live()) $('#w_list').innerHTML = errBox(e, true); }
+}
+
+/* ═════════ 📰 시장·뉴스 ═════════ */
+async function viewNews() {
+  setTitle('시장·뉴스');
+  const live = takeView();
+  view().innerHTML = loading('지수와 뉴스를 받는 중…');
+  try {
+    const [ix, kp, kq, nw] = await Promise.all([api('index', {}, 60e3), daily('KOSPI'), daily('KOSDAQ'), api('mnews', { size: 20 }, 5 * 60e3)]);
+    if (!live()) return;
+    const mkt = (name, cs) => {
+      if (cs.length < 130) return '';
+      const I = KS.ind(cs), i = cs.length - 1, c = cs[i].c, s = KS.techScore(cs, I, i);
+      const pos = (n) => (I.S[n][i] ? `${n}일선 ${c >= I.S[n][i] ? '위' : '아래'}(${pct((c / I.S[n][i] - 1) * 100, 1)})` : '');
+      return `<div class="card"><div class="row spread"><b>${name}</b>${scoreDot(s.score)}</div><div class="muted" style="font-size:13px;margin-top:4px">${[pos(20), pos(60), pos(120)].filter(Boolean).join(' · ')}<br>RSI ${I.rsi[i]?.toFixed(0) ?? '-'} · ${KS.grade(s.score).g}(${esc(KS.grade(s.score).note)})</div></div>`;
+    };
+    const news = (nw.news || []).slice(0, 20);
+    view().innerHTML = `<div class="grid3">${ix.index.map((x) => `<div class="card stat"><div class="muted" style="font-size:12px">${esc(x.stockName || x.itemCode)}</div><b>${esc(x.closePrice || '-')}</b><div class="${updn(Number(String(x.fluctuationsRatio).replace(/[,+]/g, '')))}" style="font-size:13px;font-weight:700">${esc(x.fluctuationsRatio != null ? (Number(x.fluctuationsRatio) > 0 ? '+' : '') + x.fluctuationsRatio + '%' : '')}</div></div>`).join('')}</div>
+      <div class="grid2 onecol">${mkt('코스피 흐름', kp)}${mkt('코스닥 흐름', kq)}</div>
+      <div class="card"><h2>📰 주요 뉴스</h2>${news.map((n) => `<a class="nrow" href="https://n.news.naver.com/mnews/article/${esc(n.officeId || n.oid)}/${esc(n.articleId || n.aid)}" target="_blank" rel="noopener"><div class="t">${esc(unent(n.title || n.titleFull || n.tit || ''))}</div>${n.subcontent ? `<div class="muted" style="font-size:12px;margin:2px 0">${esc(unent(n.subcontent).slice(0, 90))}…</div>` : ''}<div class="muted" style="font-size:12px">${esc(n.officeName || n.ohnm || '')} · ${esc(fmtNewsTime(n.datetime || n.dt))}</div></a>`).join('') || '<div class="muted">뉴스가 없습니다.</div>'}</div>${LEGAL}`;
+  } catch (e) { if (live()) view().innerHTML = errBox(e, true); }
+}
+const unent = (s) => String(s ?? '').replace(/&(quot|amp|lt|gt|#39|apos);/g, (m, k) => ({ quot: '"', amp: '&', lt: '<', gt: '>', '#39': "'", apos: "'" }[k])); // 네이버 제목은 이미 &quot; 등으로 되어 있음
+const fmtNewsTime = (s) => (s && s.length >= 12 ? `${+s.slice(4, 6)}/${+s.slice(6, 8)} ${s.slice(8, 10)}:${s.slice(10, 12)}` : s || '');
+
+/* ═════════ 🧮 도구 ═════════ */
+async function viewTools(code, calcOnly) {
+  setTitle('도구', !!calcOnly);
+  const url = await relayUrl();
+  view().innerHTML = `
+    <div class="card" id="calc"><h2>🧪 모의 수익 계산기 (주식)</h2><div id="calcBody"></div></div>
+    ${calcOnly ? '' : `
+    <div class="card"><h2>⚙️ 시세 중계 주소</h2>
+      <div class="muted" style="font-size:13px">내 구글 Apps Script 웹 앱 주소(…/exec). 키·비밀번호 없음.</div>
+      <input id="t_url" value="${esc(url)}" placeholder="https://script.google.com/macros/s/…/exec" style="margin-top:6px">
+      <div class="row" style="margin-top:6px"><button class="btn primary" id="t_save" type="button">💾 저장</button><button class="btn" id="t_ping" type="button">🔌 연결 확인</button></div><div id="t_msg" class="muted" style="margin-top:6px"></div>
+      <details style="margin-top:10px"><summary><b>중계 설치 방법 (처음 한 번, 5분)</b></summary><ol class="steps">
+        <li>PC에서 <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com 새 프로젝트</a> 열기</li>
+        <li>아래 <b>📋 중계 코드 복사</b> → 편집기 내용을 지우고 붙여 넣기 → 저장</li>
+        <li>배포 → 새 배포 → 유형 <b>웹 앱</b> → 실행: <b>나</b> · 액세스: <b>모든 사용자</b> → 배포(처음엔 권한 허용)</li>
+        <li>나온 주소(…/exec)를 위 칸에 붙여 넣고 저장 → 연결 확인</li></ol>
+        <button class="btn" id="t_code" type="button">📋 중계 코드 복사</button></details></div>
+    <div class="card"><h2>📚 시세·데이터 출처 검토</h2><div class="md">${API_REVIEW}</div></div>
+    <div class="card"><h2>ℹ️ 앱 정보</h2><div class="muted" style="font-size:13px;line-height:1.6">한국 주식 스캐너 v${APP_VERSION} · 백테스트 전략 ${esc(STRATS.VERSION)}<br>시세는 네이버 증권(비공식 주소)을 내 구글 스크립트가 대신 받아 옵니다. 네이버가 주소를 바꾸면 멈출 수 있습니다.<br>매도 세금(2026년): 코스피 0.20%(거래세 0.05%+농특세 0.15%) · 코스닥 0.20%. 수수료는 증권사마다 다름(기본 0.015%로 계산).<br>점수·가격대·계획은 정해 둔 규칙의 계산 결과이며 매매 권유가 아닙니다. 자동 주문 기능은 없습니다.</div>
+      <button class="btn small" type="button" id="t_upd" style="margin-top:8px">🔄 새 버전 확인</button></div>`}`;
+  renderCalc($('#calcBody'), code);
+  if (calcOnly) return;
+  $('#t_save').onclick = async () => { await KV.set('relay', $('#t_url').value.trim()); memo.clear(); toast('저장했습니다'); };
+  $('#t_ping').onclick = async () => {
+    await KV.set('relay', $('#t_url').value.trim()); memo.clear();
+    const m = $('#t_msg'); m.textContent = '확인 중… (처음엔 10~20초)';
+    try { const t0 = Date.now(); const d = await api('candles', { code: '005930', tf: 'day' }, 0); m.innerHTML = `✅ 연결됨 · 중계 v${d.v} · 삼성전자 일봉 ${d.cs.length}개 (${((Date.now() - t0) / 1000).toFixed(1)}초)`; }
+    catch (e) { m.innerHTML = `<span style="color:var(--red)">❌ ${esc(e.message)}</span>`; }
+  };
+  $('#t_code').onclick = async () => { try { const t = await (await fetch('relay/Code.gs', { cache: 'no-cache' })).text(); await navigator.clipboard.writeText(t); toast('중계 코드를 복사했습니다'); } catch { toast('복사하지 못했습니다'); } };
+  $('#t_upd').onclick = async () => { try { const r = await navigator.serviceWorker?.getRegistration(); await r?.update(); toast('확인했습니다. 새 버전이 있으면 다시 열 때 바뀝니다'); } catch { toast('확인하지 못했습니다'); } };
+}
+
+const API_REVIEW = `
+<p><b>이번 선택: 네이버 증권(키 없음)</b> — 순위·지금 가격·일/주/월봉·분봉·외국인/기관 수급·기업 지표·뉴스까지 한곳에서 됩니다. 단 공식 공개 API가 아니라 주소가 바뀌거나 막힐 수 있고, 웹 앱에서 직접 부르면 막혀서(CORS) 구글 스크립트 중계를 씁니다.</p>
+<h4>공식(키·계좌 필요)</h4><ul>
+<li><b>한국투자증권 KIS Open API</b> — REST·웹소켓, 실시간 시세·분봉·거래량 순위·수급·주문. 개인이 가장 많이 씀. 앱키 발급 필요.</li>
+<li><b>키움 REST API</b>(2025 공개) — 키움 계좌로 REST 사용. 예전 OpenAPI+는 윈도우 전용.</li>
+<li><b>LS증권 Open API</b>(옛 이베스트 xingAPI 후속) — REST·웹소켓.</li>
+<li><b>대신 CYBOS Plus</b> — 윈도우 전용(COM), 자동매매 개발자 다수.</li></ul>
+<h4>공공·무료</h4><ul>
+<li><b>공공데이터포털 금융위 주식시세정보</b> — 무료·공식, 하루 늦은 일봉만.</li>
+<li><b>KRX 정보데이터 Open API</b> — 일별 시세·투자자별 매매, 키 신청.</li>
+<li><b>OpenDART</b> — 공시·재무제표(뉴스보다 정확한 실적·공시 확인용).</li>
+<li><b>네이버 검색 API</b> — 종목 뉴스 검색(키 무료).</li></ul>
+<h4>파이썬 개발자들이 많이 쓰는 묶음</h4><ul><li>pykrx(KRX 일봉·수급) · FinanceDataReader(여러 출처 일봉) · mojito(한투 API 쉽게) · 야후(005930.KS, 비공식)</li></ul>
+<p class="muted">나중에 한투 키를 받으면 실시간·분봉·순위를 공식으로 바꿀 수 있습니다(지금 AI 마켓 스캐너 스크립트에 한투 연결 코드가 이미 있음).</p>`;
+
+/* 모의 수익 계산기: 매수가·투자금(또는 수량)·익절/손절 → 손익·손익비·본전 승률·가격별 손익 */
+async function renderCalc(host, code) {
+  const C = Object.assign({ buy: 0, money: 10000000, qty: 0, tp: 10, sl: 5, fee: 0.015, tax: 0.2 }, await KV.get('calc', {}));
+  if (code) { try { const q = await api('quote', { codes: code }, 20e3); if (q.items[0]) { C.buy = q.items[0].price; C.name = q.items[0].name; } } catch { /* 그대로 */ } }
+  host.innerHTML = `<div class="calcintro">${C.name ? `<b>${esc(C.name)}</b> 지금 가격을 넣었습니다. ` : ''}매수가와 투자금(또는 주식 수)을 넣으면 익절·손절 때 실제로 남는 돈(수수료·세금 뺀 값)을 계산합니다.</div>
+    <div class="calcgrid">
+      <div><label>매수가(원)</label><input id="c_buy" type="number" inputmode="numeric" value="${C.buy || ''}"></div>
+      <div><label>투자금(원) — 비우면 주식 수로</label><input id="c_money" type="number" inputmode="numeric" value="${C.money || ''}"></div>
+      <div><label>주식 수(투자금이 있으면 자동)</label><input id="c_qty" type="number" inputmode="numeric" value="${C.qty || ''}"></div>
+      <div><label>익절(%)</label><input id="c_tp" type="number" inputmode="decimal" step="0.1" value="${C.tp}"><div class="sim-chips">${[3, 5, 10, 15, 20].map((v) => `<button class="chip" type="button" data-tp="${v}">${v}%</button>`).join('')}</div></div>
+      <div><label>손절(%)</label><input id="c_sl" type="number" inputmode="decimal" step="0.1" value="${C.sl}"><div class="sim-chips">${[2, 3, 5, 7, 10].map((v) => `<button class="chip" type="button" data-sl="${v}">${v}%</button>`).join('')}</div></div>
+      <div><label>수수료(% · 사고팔 때 각각)</label><input id="c_fee" type="number" inputmode="decimal" step="0.001" value="${C.fee}"></div>
+      <div><label>매도 세금(%)</label><input id="c_tax" type="number" inputmode="decimal" step="0.01" value="${C.tax}"><div class="hint">2026년 코스피·코스닥 0.20%, ETF는 0%</div></div>
+    </div><div id="c_out" style="margin-top:10px"></div>`;
+  const calc = () => {
+    const g = (id) => Number($('#' + id).value) || 0;
+    const buy = g('c_buy'), fee = g('c_fee') / 100, tax = g('c_tax') / 100, tp = g('c_tp'), sl = g('c_sl');
+    let qty = g('c_qty'); const money = g('c_money');
+    if (money > 0 && buy > 0) { qty = Math.floor(money / (buy * (1 + fee))); $('#c_qty').value = qty; }
+    KV.set('calc', { buy, money, qty: money > 0 ? 0 : qty, tp, sl, fee: fee * 100, tax: tax * 100 });
+    if (!(buy > 0 && qty > 0)) { $('#c_out').innerHTML = '<div class="muted">매수가와 투자금(또는 주식 수)을 넣어 주세요.</div>'; return; }
+    const cost = qty * buy * (1 + fee);
+    const pnlAt = (p) => qty * p * (1 - fee - tax) - cost;
+    const tpP = KS.rnd(buy * (1 + tp / 100), 1), slP = KS.rnd(buy * (1 - sl / 100), -1), w = pnlAt(tpP), l = pnlAt(slP);
+    const be = buy * (1 + fee) / (1 - fee - tax), beWin = w > 0 && l < 0 ? (-l / (w - l)) * 100 : null;
+    $('#c_out').innerHTML = `<div class="calcsum"><b>${qty.toLocaleString('ko-KR')}주</b> · 실제 들어가는 돈 <b>${won(cost)}원</b><br>
+      익절 ${won(tpP)}원에 팔면 <b class="up">${w >= 0 ? '+' : ''}${won(w)}원</b> (${pct((w / cost) * 100)})<br>
+      손절 ${won(slP)}원에 팔면 <b class="dn">${won(l)}원</b> (${pct((l / cost) * 100)})<br>
+      손익비 <b>${l < 0 ? (w / -l).toFixed(2) : '-'}</b> · 본전 가격 <b>${won(KS.rnd(be, 1))}원</b>(수수료·세금 포함) · 본전 승률 <b>${beWin != null ? beWin.toFixed(0) + '%' : '-'}</b><br>
+      <span class="muted" style="font-size:12px">본전 승률: 이 익절·손절로 계속 거래할 때 손해 보지 않으려면 이길 확률이 이만큼은 돼야 한다는 뜻</span></div>
+      <div class="tblwrap"><table class="calctbl"><tr><th>가격 변동</th><th style="text-align:right">가격</th><th style="text-align:right">손익</th></tr>
+      ${[10, 7, 5, 3, 2, 1, 0, -1, -2, -3, -5, -7, -10].map((x) => { const p = KS.rnd(buy * (1 + x / 100), 0), v = pnlAt(p); return `<tr><th>${x > 0 ? '+' : ''}${x}%</th><td>${won(p)}</td><td class="${updn(v)}">${v >= 0 ? '+' : ''}${won(v)}</td></tr>`; }).join('')}</table></div>`;
+  };
+  host.querySelectorAll('input').forEach((el) => (el.oninput = calc));
+  $('#c_money').addEventListener('input', () => { if (!$('#c_money').value) $('#c_qty').focus(); });
+  host.querySelectorAll('[data-tp]').forEach((b) => (b.onclick = () => { $('#c_tp').value = b.dataset.tp; calc(); }));
+  host.querySelectorAll('[data-sl]').forEach((b) => (b.onclick = () => { $('#c_sl').value = b.dataset.sl; calc(); }));
+  calc();
+}
+
+/* ───────── 시작(다른 화면 파일까지 다 읽은 뒤) ───────── */
+window.addEventListener('DOMContentLoaded', async () => {
+  const last = await KV.get('lastCode', '005930'); $('.tabs a[data-tab=chart]').href = '#/c/' + last;
+  render();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+});

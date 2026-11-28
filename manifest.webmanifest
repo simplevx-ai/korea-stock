@@ -1,0 +1,17 @@
+{
+  "id": "./?app=korea-stock",
+  "name": "한국 주식 스캐너",
+  "short_name": "한국 주식",
+  "description": "코스피·코스닥 스캐너·차트·지표·진입 점수·분할 매매 계획·수급·뉴스·백테스트 (공부용, 자동 주문 없음)",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0B2A4A",
+  "theme_color": "#0B2A4A",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
