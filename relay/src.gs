@@ -8,11 +8,24 @@
  * 배포: 배포 → 새 배포 → 유형 '웹 앱' → 실행: 나 → 액세스: 모든 사용자 → 나온 주소(…/exec)를 앱 ⚙️ 설정에 붙여 넣기.
  * 요청: GET …/exec?a=동작&…  응답: JSON { ok:true, … } 또는 { ok:false, error }
  */
-const VERSION = 3; // 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록
+const VERSION = 4; // 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록 · 4: 알림준비를 맨 위로
 const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
 const SORTS = ['marketValue', 'quantTop', 'up', 'down', 'priceTop', 'searchTop'];
 const MKTS = ['KOSPI', 'KOSDAQ'];
 const INDEX = ['KOSPI', 'KOSDAQ', 'KPI200'];
+
+/* ▶ 실행 버튼은 맨 위 함수를 실행합니다 — 알림 연결 때는 그대로 ▶ 실행만 누르면 됩니다 */
+/** 처음 한 번 편집기에서 실행: 10분마다 알림 확인을 켜고, 앱에 넣을 '앱 키'를 만든다(실행 로그에 나옴). 오늘 업종 기록도 하나 남김 */
+function 알림준비() {
+  const P = PROPS();
+  if (!P.getProperty('APP_KEY')) P.setProperty('APP_KEY', Utilities.getUuid().replace(/-/g, '').slice(0, 20));
+  ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'alertRun').forEach((t) => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('alertRun').timeBased().everyMinutes(10).create();
+  try { sectorSnap_(kstNow_().ymd); } catch (e) { Logger.log('업종 기록 실패: ' + e.message); }
+  Logger.log('✅ 알림 준비 끝. 앱 🧮 도구 → 🔔 알림 칸에 이 앱 키를 넣으세요: ' + P.getProperty('APP_KEY'));
+}
+/** 알림 끄기(10분 실행 멈춤) */
+function 알림끄기() { ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'alertRun').forEach((t) => ScriptApp.deleteTrigger(t)); Logger.log('알림을 껐습니다'); }
 
 function doGet(e) {
   const p = (e && e.parameter) || {};
@@ -351,17 +364,6 @@ function sectorHist_() {
   return Object.keys(all).filter((k) => /^SEC_\d{8}$/.test(k)).sort().map((k) => { try { return { d: k.slice(4), s: JSON.parse(all[k]) }; } catch (e) { return null; } }).filter(Boolean);
 }
 
-/** 처음 한 번 편집기에서 실행: 10분마다 알림 확인을 켜고, 앱에 넣을 '앱 키'를 만든다(실행 로그에 나옴). 오늘 업종 기록도 하나 남김 */
-function 알림준비() {
-  const P = PROPS();
-  if (!P.getProperty('APP_KEY')) P.setProperty('APP_KEY', Utilities.getUuid().replace(/-/g, '').slice(0, 20));
-  ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'alertRun').forEach((t) => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('alertRun').timeBased().everyMinutes(10).create();
-  try { sectorSnap_(kstNow_().ymd); } catch (e) { Logger.log('업종 기록 실패: ' + e.message); }
-  Logger.log('✅ 알림 준비 끝. 앱 🧮 도구 → 🔔 알림 칸에 이 앱 키를 넣으세요: ' + P.getProperty('APP_KEY'));
-}
-/** 알림 끄기(10분 실행 멈춤) */
-function 알림끄기() { ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'alertRun').forEach((t) => ScriptApp.deleteTrigger(t)); Logger.log('알림을 껐습니다'); }
 
 /** 편집기에서 실행해 보기: 로그에 삼성전자 일봉 수·지금 가격이 나오면 정상 */
 function 연결확인() {
