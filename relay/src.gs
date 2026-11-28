@@ -50,8 +50,11 @@ function ntfy끄기() { PROPS().deleteProperty('NTFY_TOPIC'); Logger.log('폰 �
 function ntfySend_(msg) {
   const t = PROPS().getProperty('NTFY_TOPIC'); if (!t) return false;
   try {
-    return UrlFetchApp.fetch('https://ntfy.sh/', { method: 'post', contentType: 'application/json', muteHttpExceptions: true, payload: JSON.stringify({ topic: t, title: '차트확인', message: String(msg).slice(0, 300), priority: 5 }) }).getResponseCode() < 300;
-  } catch (e) { return false; }
+    const r = UrlFetchApp.fetch('https://ntfy.sh/', { method: 'post', contentType: 'application/json', muteHttpExceptions: true, payload: JSON.stringify({ topic: t, title: '차트확인', message: String(msg).slice(0, 300), priority: 5 }) });
+    if (r.getResponseCode() < 300) return true;
+    PROPS().setProperty('NTFY_ERR', new Date().toISOString() + ' ' + r.getResponseCode() + ' ' + r.getContentText().slice(0, 200)); Logger.log('ntfy 응답 ' + r.getResponseCode() + ' ' + r.getContentText().slice(0, 200));
+    return false;
+  } catch (e) { PROPS().setProperty('NTFY_ERR', new Date().toISOString() + ' ' + e.message); Logger.log('ntfy 오류 ' + e.message); return false; }
 }
 
 function doGet(e) {
