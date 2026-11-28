@@ -8,7 +8,7 @@
  * 배포: 배포 → 새 배포 → 유형 '웹 앱' → 실행: 나 → 액세스: 모든 사용자 → 나온 주소(…/exec)를 앱 ⚙️ 설정에 붙여 넣기.
  * 요청: GET …/exec?a=동작&…  응답: JSON { ok:true, … } 또는 { ok:false, error }
  */
-const VERSION = 7; // 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록 · 4: 알림준비를 맨 위로 · 5: 비트코인·나스닥 급등락 알림(1분) · 6: 급등락 기준 5분봉 ±1% · 7: 알림 소리는 '차트확인'만
+const VERSION = 8; // 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록 · 4: 알림준비를 맨 위로 · 5: 비트코인·나스닥 급등락 알림(1분) · 6: 급등락 기준 5분봉 ±1% · 7: 알림 소리는 '차트확인'만 · 8: 3분봉 ±0.5% 추가·새벽(0~6시) 조용
 const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
 const SORTS = ['marketValue', 'quantTop', 'up', 'down', 'priceTop', 'searchTop'];
 const MKTS = ['KOSPI', 'KOSDAQ'];
@@ -26,13 +26,13 @@ function 알림준비() {
 }
 /** 알림 끄기(10분 실행 멈춤) */
 function 알림끄기() { ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'alertRun').forEach((t) => ScriptApp.deleteTrigger(t)); Logger.log('알림을 껐습니다'); }
-/** 급등락 알림 켜기: 1분마다 비트코인·나스닥100 5분봉 ±1% 확인 → 디스코드 @everyone(폰 울림). 시험 알림도 한 번 보냄 */
+/** 급등락 알림 켜기: 1분마다 비트코인·나스닥100 3분봉 ±0.5%·5분봉 ±1% 확인(06~24시) → 디스코드 @everyone(폰 울림). 시험 알림도 한 번 보냄 */
 function 급등락준비() {
   const P = PROPS();
   if (!P.getProperty('WEBHOOK')) { Logger.log('❌ 디스코드 웹후크가 없습니다 — 한국 주식 앱 🧮 도구 → 🔔 디스코드 알림에서 웹후크를 먼저 저장하세요'); return; }
   ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'spikeRun').forEach((t) => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('spikeRun').timeBased().everyMinutes(1).create();
-  const ok = spikeSend_('🔔 **급등락 알림 시험** — 비트코인·나스닥100 5분봉이 ±1% 넘게 움직이면 1분 안에 "차트확인" 알림이 울리고, 아래에 자세한 내용이 옵니다.');
+  const ok = spikeSend_('🔔 **급등락 알림 시험** — 비트코인·나스닥100이 3분봉 ±0.5% 또는 5분봉 ±1% 넘게 움직이면 1분 안에 "차트확인"이 울립니다(한국 시간 06:00~23:59, 새벽엔 조용).');
   Logger.log((ok ? '✅ 시험 알림 보냄. ' : '⚠️ 시험 알림 실패. ') + '1분 확인 켜짐(spikeRun)');
 }
 /** 급등락 알림 끄기 */
@@ -377,17 +377,23 @@ function sectorHist_() {
 
 
 /* ═════════ 🚨 급등락 알림(비트코인·나스닥100) — 1분마다 확인 ═════════
- * OKX 1분봉으로 지금 진행 중인(+직전) 5분봉을 만들어, 몸통(시가→현재가)이 ±1% 이상이면 디스코드로 @everyone 알림(폰이 울림).
- * 기준(사용자 지정): 비트코인·나스닥(US100) 모두 5분봉 1%. 1.6% 이상이면 '매우 큼'.
+ * OKX 1분봉으로 지금 진행 중인(+직전) 3분봉·5분봉을 만들어, 몸통(시가→현재가)이 기준 이상이면 디스코드로 @everyone 알림(폰이 울림).
+ * 기준(사용자 지정): 비트코인·나스닥(US100) 모두 3분봉 ±0.5%, 5분봉 ±1%. 기준의 1.6배면 '매우 큼'. 한국 시간 06:00~23:59에만 알림(새벽 조용).
  * 같은 종목·같은 방향은 10분 안에 한 번만(더 크게 커지면 한 번 더). 24시간 확인(비트코인은 늘, 나스닥 OKX 상품은 평일 거의 24시간·주말엔 멈춤).
  * 처음 한 번: 편집기에서 '급등락준비' 실행(1분 트리거 켜고 시험 알림 보냄). 끄기: '급등락끄기'.
  */
 const SPIKE = [
-  { key: 'BTC', name: '비트코인', inst: 'BTC-USDT-SWAP', th5: 1.0, dp: 0 },
-  { key: 'NQ', name: '나스닥100', inst: 'US100-USDT-SWAP', th5: 1.0, dp: 1 },
+  { key: 'BTC', name: '비트코인', inst: 'BTC-USDT-SWAP', dp: 0 },
+  { key: 'NQ', name: '나스닥100', inst: 'US100-USDT-SWAP', dp: 1 },
 ];
+// 봉 길이(분)와 기준(%) — 2026-11-28 사용자: 3분봉 ±0.5%, 5분봉 ±1%
+const SPIKE_WIN = [[3, 0.5], [5, 1.0]];
+// 알림 받는 시간(한국 시간): 06:00~23:59 — 새벽 00:00~05:59엔 보내지 않음
+const SPIKE_HOURS = [6, 24];
+
 function spikeRun() {
   const P = PROPS(), last = getJ_('SPIKE_LAST', {}), now = Date.now(), msgs = [];
+  const kh = new Date(now + 9 * 3600e3).getUTCHours(); if (kh < SPIKE_HOURS[0] || kh >= SPIKE_HOURS[1]) return; // 새벽엔 조용히
   try {
     const rs = UrlFetchApp.fetchAll(SPIKE.map((s) => ({ url: `https://www.okx.com/api/v5/market/candles?instId=${s.inst}&bar=1m&limit=60`, muteHttpExceptions: true })));
     SPIKE.forEach((s, k) => {
@@ -396,13 +402,13 @@ function spikeRun() {
       const m = d.map((r) => ({ t: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] })).sort((a, b) => a.t - b.t), price = m[m.length - 1].c;
       const avgV = m.slice(0, -10).reduce((a, x) => a + x.v, 0) / Math.max(1, m.length - 10);
       // 지금 진행 중인 5분·10분 창(시계 기준) + 바로 직전 창
-      [[5, s.th5]].forEach(([w, th]) => { // 2026-11-28 사용자: 5분봉 ±1%만
+      SPIKE_WIN.forEach(([w, th]) => {
         const ms = w * 60e3, cur = Math.floor(now / ms) * ms;
         [cur, cur - ms].forEach((st) => {
           const bars = m.filter((x) => x.t >= st && x.t < st + ms); if (!bars.length) return;
           const o = bars[0].o, c = bars[bars.length - 1].c, hi = Math.max.apply(null, bars.map((x) => x.h)), lo = Math.min.apply(null, bars.map((x) => x.l));
           const body = (c / o - 1) * 100; if (Math.abs(body) < th) return;
-          const dir = body > 0 ? 'up' : 'dn', lvl = Math.abs(body) >= th * 1.6 ? 2 : 1, id = `${s.key}_${dir}`, prev = last[id];
+          const dir = body > 0 ? 'up' : 'dn', lvl = Math.abs(body) >= th * 1.6 ? 2 : 1, id = `${s.key}_${w}_${dir}`, prev = last[id];
           if (prev && now - prev.t < 10 * 60e3 && prev.lvl >= lvl) return; // 10분 안 같은 방향은 더 커질 때만 다시
           last[id] = { t: now, lvl };
           const vr = avgV ? bars.reduce((a, x) => a + x.v, 0) / bars.length / avgV : null;
