@@ -8,7 +8,7 @@
  * 배포: 배포 → 새 배포 → 유형 '웹 앱' → 실행: 나 → 액세스: 모든 사용자 → 나온 주소(…/exec)를 앱 ⚙️ 설정에 붙여 넣기.
  * 요청: GET …/exec?a=동작&…  응답: JSON { ok:true, … } 또는 { ok:false, error }
  */
-const VERSION = 8; // 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록 · 4: 알림준비를 맨 위로 · 5: 비트코인·나스닥 급등락 알림(1분) · 6: 급등락 기준 5분봉 ±1% · 7: 알림 소리는 '차트확인'만 · 8: 3분봉 ±0.5% 추가·새벽(0~6시) 조용
+const VERSION = 9; // 9: 폰 알람 앱(ntfy) 연결 · 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록 · 4: 알림준비를 맨 위로 · 5: 비트코인·나스닥 급등락 알림(1분) · 6: 급등락 기준 5분봉 ±1% · 7: 알림 소리는 '차트확인'만 · 8: 3분봉 ±0.5% 추가·새벽(0~6시) 조용
 const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
 const SORTS = ['marketValue', 'quantTop', 'up', 'down', 'priceTop', 'searchTop'];
 const MKTS = ['KOSPI', 'KOSDAQ'];
@@ -29,7 +29,7 @@ function 알림끄기() { ScriptApp.getProjectTriggers().filter((t) => t.getHand
 /** 급등락 알림 켜기: 1분마다 비트코인·나스닥100 3분봉 ±0.5%·5분봉 ±1% 확인(06~24시) → 디스코드 @everyone(폰 울림). 시험 알림도 한 번 보냄 */
 function 급등락준비() {
   const P = PROPS();
-  if (!P.getProperty('WEBHOOK')) { Logger.log('❌ 디스코드 웹후크가 없습니다 — 한국 주식 앱 🧮 도구 → 🔔 디스코드 알림에서 웹후크를 먼저 저장하세요'); return; }
+  if (!P.getProperty('WEBHOOK') && !P.getProperty('NTFY_TOPIC')) { Logger.log('❌ 디스코드 웹후크가 없습니다 — 한국 주식 앱 🧮 도구 → 🔔 디스코드 알림에서 웹후크를 먼저 저장하세요'); return; }
   ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'spikeRun').forEach((t) => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('spikeRun').timeBased().everyMinutes(1).create();
   const ok = spikeSend_('🔔 **급등락 알림 시험** — 비트코인·나스닥100이 3분봉 ±0.5% 또는 5분봉 ±1% 넘게 움직이면 1분 안에 "차트확인"이 울립니다(한국 시간 06:00~23:59, 새벽엔 조용).');
@@ -37,6 +37,22 @@ function 급등락준비() {
 }
 /** 급등락 알림 끄기 */
 function 급등락끄기() { ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'spikeRun').forEach((t) => ScriptApp.deleteTrigger(t)); Logger.log('급등락 알림을 껐습니다'); }
+/** 폰 알람 앱(ntfy) 연결: 처음 한 번 실행하면 나만의 구독 이름을 만들고(실행 로그에 나옴) 시험 알람을 보냄. 폰 ntfy 앱에서 그 이름을 구독하면 급등락 때 '차트확인' 알람이 울림 */
+function ntfy준비() {
+  const P = PROPS();
+  if (!P.getProperty('NTFY_TOPIC')) P.setProperty('NTFY_TOPIC', 'chart-' + Utilities.getUuid().replace(/-/g, '').slice(0, 16));
+  const ok = ntfySend_('시험 알람 — 급등락 때 이렇게 울립니다(06:00~23:59)');
+  Logger.log((ok ? '✅ 시험 알람 보냄. ' : '⚠️ 시험 알람 실패. ') + '폰 ntfy 앱 → + 구독 → 이 이름 입력(서버는 ntfy.sh 그대로): ' + P.getProperty('NTFY_TOPIC'));
+}
+/** 폰 알람 앱(ntfy) 끊기 */
+function ntfy끄기() { PROPS().deleteProperty('NTFY_TOPIC'); Logger.log('폰 알람 앱 연결을 끊었습니다'); }
+// ntfy(무료 공개 알림 서버)로 폰 알람: 제목 '차트확인', 가장 높은 우선순위(5 = 소리·긴 진동·화면 위 팝업)
+function ntfySend_(msg) {
+  const t = PROPS().getProperty('NTFY_TOPIC'); if (!t) return false;
+  try {
+    return UrlFetchApp.fetch('https://ntfy.sh/', { method: 'post', contentType: 'application/json', muteHttpExceptions: true, payload: JSON.stringify({ topic: t, title: '차트확인', message: String(msg).slice(0, 300), priority: 5 }) }).getResponseCode() < 300;
+  } catch (e) { return false; }
+}
 
 function doGet(e) {
   const p = (e && e.parameter) || {};
@@ -424,7 +440,11 @@ function spikeRun() {
 }
 // 알림 두 번에 나눠 보냄: ① 짧게 '차트확인'(@everyone으로 폰 울림 + PC는 이 말만 읽어 줌) ② 자세한 내용(소리·읽기 없음)
 function spikeSend_(text) {
-  const u = PROPS().getProperty('WEBHOOK'); if (!u) return false;
+  // 폰 알람 앱(ntfy): 급등·급락 줄만 짧게(굵은 글씨 표시 빼고)
+  const lines = String(text).replace(/@everyone\s*/g, '').replace(/\*\*/g, '').split('\n').map((x) => x.trim()).filter(Boolean);
+  const hit = lines.filter((x) => /급등|급락/.test(x) && /%/.test(x));
+  const nOk = ntfySend_((hit.length ? hit : lines).join('\n'));
+  const u = PROPS().getProperty('WEBHOOK'); if (!u) return nOk;
   const post = (body) => UrlFetchApp.fetch(u, { method: 'post', contentType: 'application/json', muteHttpExceptions: true, payload: JSON.stringify(body) }).getResponseCode() < 300;
   const ok = post({ content: '차트확인 @everyone', tts: true, allowed_mentions: { parse: ['everyone'] } });
   Utilities.sleep(400);
