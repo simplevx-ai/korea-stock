@@ -48,6 +48,10 @@ function ntfy준비() {
 function ntfy끄기() { PROPS().deleteProperty('NTFY_TOPIC'); Logger.log('폰 알람 앱 연결을 끊었습니다'); }
 // ntfy(무료 공개 알림 서버)로 폰 알람: 제목 '차트확인', 가장 높은 우선순위(5 = 소리·긴 진동·화면 위 팝업)
 function ntfySend_(msg) {
+  if (ntfyOnce_(msg)) return true;
+  Utilities.sleep(1500); return ntfyOnce_(msg); // 한 번 실패하면 1.5초 뒤 다시
+}
+function ntfyOnce_(msg) {
   const t = PROPS().getProperty('NTFY_TOPIC'); if (!t) return false;
   try {
     const r = UrlFetchApp.fetch('https://ntfy.sh/', { method: 'post', contentType: 'application/json', muteHttpExceptions: true, payload: JSON.stringify({ topic: t, title: '차트확인', message: String(msg).slice(0, 300), priority: 5 }) });
