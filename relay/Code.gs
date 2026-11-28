@@ -8,7 +8,7 @@
  * 배포: 배포 → 새 배포 → 유형 '웹 앱' → 실행: 나 → 액세스: 모든 사용자 → 나온 주소(…/exec)를 앱 ⚙️ 설정에 붙여 넣기.
  * 요청: GET …/exec?a=동작&…  응답: JSON { ok:true, … } 또는 { ok:false, error }
  */
-const VERSION = 6; // 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록 · 4: 알림준비를 맨 위로 · 5: 비트코인·나스닥 급등락 알림(1분) · 6: 급등락 기준 5분봉 ±1%
+const VERSION = 7; // 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록 · 4: 알림준비를 맨 위로 · 5: 비트코인·나스닥 급등락 알림(1분) · 6: 급등락 기준 5분봉 ±1% · 7: 알림 소리는 '차트확인'만
 const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
 const SORTS = ['marketValue', 'quantTop', 'up', 'down', 'priceTop', 'searchTop'];
 const MKTS = ['KOSPI', 'KOSDAQ'];
@@ -32,7 +32,7 @@ function 급등락준비() {
   if (!P.getProperty('WEBHOOK')) { Logger.log('❌ 디스코드 웹후크가 없습니다 — 한국 주식 앱 🧮 도구 → 🔔 디스코드 알림에서 웹후크를 먼저 저장하세요'); return; }
   ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'spikeRun').forEach((t) => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('spikeRun').timeBased().everyMinutes(1).create();
-  const ok = spikeSend_('@everyone 🔔 **급등락 알림 시험** — 비트코인·나스닥100 5분봉이 ±1% 넘게 움직이면 1분 안에 알려 드립니다. 이 알림이 울리면 설정 완료!');
+  const ok = spikeSend_('🔔 **급등락 알림 시험** — 비트코인·나스닥100 5분봉이 ±1% 넘게 움직이면 1분 안에 "차트확인" 알림이 울리고, 아래에 자세한 내용이 옵니다.');
   Logger.log((ok ? '✅ 시험 알림 보냄. ' : '⚠️ 시험 알림 실패. ') + '1분 확인 켜짐(spikeRun)');
 }
 /** 급등락 알림 끄기 */
@@ -416,11 +416,14 @@ function spikeRun() {
     P.setProperty('SPIKE_RUN', new Date().toISOString());
   } catch (err) { P.setProperty('SPIKE_ERR', new Date().toISOString() + ' ' + String(err && err.message || err)); }
 }
-// @everyone이 실제로 울리게(allowed_mentions) + PC 디스코드는 읽어 주기(tts)
+// 알림 두 번에 나눠 보냄: ① 짧게 '차트확인'(@everyone으로 폰 울림 + PC는 이 말만 읽어 줌) ② 자세한 내용(소리·읽기 없음)
 function spikeSend_(text) {
   const u = PROPS().getProperty('WEBHOOK'); if (!u) return false;
-  const r = UrlFetchApp.fetch(u, { method: 'post', contentType: 'application/json', muteHttpExceptions: true, payload: JSON.stringify({ content: String(text).slice(0, 1990), tts: true, allowed_mentions: { parse: ['everyone'] } }) });
-  return r.getResponseCode() < 300;
+  const post = (body) => UrlFetchApp.fetch(u, { method: 'post', contentType: 'application/json', muteHttpExceptions: true, payload: JSON.stringify(body) }).getResponseCode() < 300;
+  const ok = post({ content: '차트확인 @everyone', tts: true, allowed_mentions: { parse: ['everyone'] } });
+  Utilities.sleep(400);
+  post({ content: String(text).replace(/@everyone\s*/g, '').slice(0, 1990), tts: false, allowed_mentions: { parse: [] } });
+  return ok;
 }
 
 /** 편집기에서 실행해 보기: 로그에 삼성전자 일봉 수·지금 가격이 나오면 정상 */
