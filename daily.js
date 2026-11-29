@@ -48,7 +48,13 @@ const DAILY = (() => {
   /* ── 기준일 배지(#10) ── */
   function badge(d) {
     const late = isLate(d);
-    return `<div class="dbadge${late || d._stale || d.status !== 'CLOSE' ? ' late' : ''}">📅 전 종목 계산 <b>${dateK(d.asOf)} 장 마감</b> 기준 · ${kTime(Date.parse(d.builtAt))} 만듦 · ${d.stocks.length.toLocaleString('ko-KR')}종목${d.status !== 'CLOSE' ? ' · ⚠️ 장중에 만든 자료(마지막 봉 진행 중)' : ''}${late ? ` · ⚠️ ${dateK(expected())} 자료가 아직 없어요(휴장일이면 정상 · 보통 장 마감 1~3시간 뒤 올라옴)` : ''}${d._stale ? ` · 인터넷이 안 돼 저장된 자료(${esc(d._stale)})` : ''}</div>`;
+    return `<div class="dbadge${late || d._stale || d.status !== 'CLOSE' ? ' late' : ''}">📅 전 종목 계산 <b>${dateK(d.asOf)} 장 마감</b> 기준 · ${kTime(Date.parse(d.builtAt))} 만듦 · ${d.stocks.length.toLocaleString('ko-KR')}종목${d.status !== 'CLOSE' ? ' · ⚠️ 장중에 만든 자료(마지막 봉 진행 중)' : ''}${late ? ` · ⚠️ ${dateK(expected())} 자료가 아직 없어요(휴장일이면 정상 · 보통 장 마감 1~3시간 뒤 올라옴)` : ''}${d._stale ? ` · 인터넷이 안 돼 저장된 자료(${esc(d._stale)})` : ''}${checkLine(d)}</div>`;
+  }
+  // 자료 점검: 다른 출처와 종가 비교 결과 · 예비 출처(야후)로 채운 종목 수 · 공식 EPS(OpenDART) 사용 여부
+  function checkLine(d) {
+    const C = (d.checks || []).filter((c) => c.n), S = d.sources || {};
+    if (!C.length && !S.fallback && !S.dart) return '';
+    return `<br>🔎 자료 점검: ${C.map((c) => `${esc(c.src)} ${c.n.toLocaleString('ko-KR')}종목 중 ${c.match}% 일치(1% 안)`).join(' · ') || '비교 못 함'}${S.fallback ? ` · 네이버 대신 야후로 채운 일봉 ${S.fallback}개` : ''}${S.dart ? ` · 공식 EPS(OpenDART) ${S.dart}종목` : ''}`;
   }
 
   /* ── 조건별 오늘 종목 수(#3) ── */
@@ -104,7 +110,7 @@ const DAILY = (() => {
     const fresh = js.length ? rows.filter((r) => js.some((j) => isNew(r, j))) : [];
     const gone = js.length ? d._rows.filter((r) => inMk(r) && js.some((j) => isOut(r, j)) && !hit(r)) : [];
     const shown = rows.slice(0, S.dn);
-    out.innerHTML = `<div class="muted" style="font-size:12px;margin:0 2px 6px">${rows.length.toLocaleString('ko-KR')}종목${js.length ? ` · 🆕 오늘 새로 걸림 <b>${fresh.length}</b> · 빠짐 <b>${gone.length}</b>` : ''} · ${DSORT.find((x) => x[0] === S.dsort)[1]}</div>
+    out.innerHTML = `${SCORE_HELP}<div class="muted" style="font-size:12px;margin:0 2px 6px">${rows.length.toLocaleString('ko-KR')}종목${js.length ? ` · 🆕 오늘 새로 걸림 <b>${fresh.length}</b> · 빠짐 <b>${gone.length}</b>` : ''} · ${DSORT.find((x) => x[0] === S.dsort)[1]}</div>
       ${shown.map((r) => rowHtml(d, r, js)).join('') || '<div class="empty">조건에 맞는 종목이 없습니다. 조건을 줄여 보세요.</div>'}
       ${rows.length > shown.length ? `<button class="btn block" id="sd_more" type="button">더 보기 (${rows.length - shown.length}개 남음)</button>` : ''}
       ${gone.length ? `<details class="card" style="margin-top:8px"><summary><b>어제는 맞았는데 오늘 빠진 종목 ${gone.length}개</b></summary>${gone.slice(0, 60).map((r) => `<a class="row spread srow" href="#/c/${r.code}"><span>${esc(r.name)} <span class="muted" style="font-size:12px">${r.code} · ${esc(secName(d, r))}</span></span><span>${rsB(r.rs)} <span class="${updn(r.pct)}">${pct(r.pct, 1)}</span></span></a>`).join('')}</details>` : ''}`;
@@ -113,7 +119,7 @@ const DAILY = (() => {
   function rowHtml(d, r, js) {
     const mmN = nb(r.mm || 0), tags = [];
     d._pk.forEach((k, j) => { if (bit(r.p, j) && (!js.length || js.includes(j) || tags.length < 3)) tags.push(`<span class="cbadge${js.includes(j) ? ' hit' : ''}">${isNew(r, j) ? '🆕 ' : ''}${esc(d._pn[k])}</span>`); });
-    return `<a class="item scrowk" href="#/c/${r.code}"><div class="row spread"><div class="row" style="gap:10px;min-width:0">${r.score != null ? scoreDot(r.score) : '<span class="sdot">-</span>'}<div style="min-width:0"><div class="t ellip">${esc(r.name)} <span class="muted" style="font-size:12px">${r.code}</span></div>
+    return `<a class="item scrowk" href="#/c/${r.code}"><div class="row spread"><div class="row" style="gap:10px;min-width:0">${scoreCell(r.score)}<div style="min-width:0"><div class="t ellip">${esc(r.name)} <span class="muted" style="font-size:12px">${r.code}</span></div>
       <div class="muted" style="font-size:12px">${rsB(r.rs)} 미너비니 ${mmN}/8${r.cs != null ? ` · CANSLIM ${nb(r.cs)}/7` : ''}${secName(d, r) ? ' · ' + esc(secName(d, r)) : ''}${r.val != null ? ` · ${r.val.toLocaleString('ko-KR')}억` : ''}</div></div></div>
       <div style="text-align:right;flex:none"><b>${won(r.c)}</b><div class="${updn(r.pct)}" style="font-size:13px;font-weight:700">${pct(r.pct, 1)}</div></div></div>
       ${tags.length ? `<div class="chips" style="margin:6px 0 0;padding:0;flex-wrap:wrap">${tags.join('')}</div>` : ''}</a>`;
@@ -183,7 +189,7 @@ const DAILY = (() => {
       <div class="mmgrid">${mm.map(([t, v]) => `<div class="${v ? '' : 'no'}">${v ? '✅' : '❌'} ${esc(t)}</div>`).join('')}</div>
       <h4>🧾 CANSLIM ${r.csk != null ? `<b>${nb(r.cs)}/7</b>` : ''}</h4>
       ${r.csk == null ? '<div class="muted" style="font-size:13px">RS 70 이상·50일선 위 종목만 실적·수급까지 확인합니다. 지금은 그 조건이 아니라 계산하지 않았어요.</div>'
-        : `<div class="mmgrid">${d.csNames.map((_, k) => csRow(k)).join('')}</div><div class="muted" style="font-size:12px">EPS 증가율: 최근 분기 ${eps(r.epsQ)} (1년 전 같은 분기 대비) · 최근 연간 ${eps(r.epsA)} · ➖ = 자료 없음 · 재무: 네이버 증권</div>`}
+        : `<div class="mmgrid">${d.csNames.map((_, k) => csRow(k)).join('')}</div><div class="muted" style="font-size:12px">EPS 증가율: 최근 분기 ${eps(r.epsQ)} (1년 전 같은 분기 대비) · 최근 연간 ${eps(r.epsA)} · ➖ = 자료 없음 · 재무: ${r.esrc === 'D' ? 'OpenDART 공식 재무제표' : '네이버 증권'}</div>`}
       <details style="margin-top:6px"><summary class="muted">읽는 법</summary><div class="muted" style="font-size:13px;line-height:1.6"><b>RS 등급</b>은 1·3·6·9·12개월 수익률에서 같은 기간 지수 수익률을 뺀 값을 섞어(3개월 30%) 같은 시장 안에서 순위를 매긴 것. 80↑이면 시장을 이끄는 종목 쪽.<br><b>미너비니 추세 템플릿</b>은 마크 미너비니가 쓰는 '2단계 상승 추세' 확인표. <b>CANSLIM</b>은 윌리엄 오닐의 성장주 고르는 7가지 기준. 모두 공부용 규칙 계산입니다.</div></details></div>`;
   }
 

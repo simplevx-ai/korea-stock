@@ -26,6 +26,10 @@ jobs:
       - name: 전 종목 계산
         env:
           FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
+          # 무료 키(있으면 자동으로 켜짐): 저장소 Settings → Secrets and variables → Actions → New repository secret
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}      # OpenDART — 공식 EPS로 CANSLIM C·A 계산
+          KRX_API_KEY: ${{ secrets.KRX_API_KEY }}        # KRX Open API — 공식 종가 교차 점검
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}  # 공공데이터포털 금융위 주식시세 — 전날 공식 종가 교차 점검
         run: node tools/build-daily.mjs
       - name: 바뀌었으면 올리고 사이트 다시 만들기
         env:

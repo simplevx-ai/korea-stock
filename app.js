@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.1';
 const DEFAULT_RELAY = 'https://script.google.com/macros/s/AKfycbxrf7qnRQg1GLyMW9zk_jSWHM_3GIXLOBvT3NaUZT6Tk8cNqQmxBeSZzbP1kBj2vjKd/exec'; // 배포한 중계 주소(키 없음, 공개돼도 정해 둔 네이버 시세만 돌려줌)
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
@@ -35,6 +35,17 @@ function setTitle(t, back) { $('#title').textContent = t; $('#backBtn').hidden =
 const loading = (t) => `<div class="empty"><div class="spin"></div>${esc(t || '불러오는 중…')}</div>`;
 const errBox = (e, retry) => `<div class="card errbox">⚠️ ${esc(e.message || e)}${retry ? '<br><button class="btn small" type="button" onclick="render()">다시 시도</button>' : ''}</div>`;
 const scoreDot = (s, big) => { const g = KS.grade(s); return `<span class="sdot ${g.cls}${big ? ' big' : ''}" title="${esc(g.g)}">${s}</span>`; };
+// 점수 한마디(좋다/나쁘다): 75↑ 아주 좋음 · 60↑ 좋음 · 45↑ 보통 · 30↑ 나쁨 · 그 아래 아주 나쁨 (KS.grade 구간과 같음)
+const scoreWord = (s) => (s >= 75 ? ['아주 좋음', 'g-strong'] : s >= 60 ? ['좋음', 'g-good'] : s >= 45 ? ['보통', 'g-mid'] : s >= 30 ? ['나쁨', 'g-weak'] : ['아주 나쁨', 'g-bad']);
+const scoreCell = (s) => (s == null || !Number.isFinite(s) ? '<span class="scell"><span class="sdot">-</span><span class="sword">계산 안 됨</span></span>' : `<span class="scell">${scoreDot(s)}<span class="sword ${scoreWord(s)[1]}">${scoreWord(s)[0]}</span></span>`);
+const SCORE_HELP = `<details class="scorehelp"><summary>❓ 점수 읽는 법 (동그라미 숫자)</summary><div>
+  <div class="shrow"><span class="sword g-strong">아주 좋음</span> <b>75점 이상</b> — 추세·거래량·위치 등 좋은 조건이 대부분 맞음. 차트 흐름이 가장 강한 쪽</div>
+  <div class="shrow"><span class="sword g-good">좋음</span> <b>60~74점</b> — 좋은 조건이 나쁜 조건보다 많음. 지켜볼 만한 쪽</div>
+  <div class="shrow"><span class="sword g-mid">보통</span> <b>45~59점</b> — 좋고 나쁜 조건이 섞임. 방향이 아직 뚜렷하지 않음</div>
+  <div class="shrow"><span class="sword g-weak">나쁨</span> <b>30~44점</b> — 불리한 조건이 더 많음. 서두를 이유가 적은 쪽</div>
+  <div class="shrow"><span class="sword g-bad">아주 나쁨</span> <b>30점 아래</b> — 하락 추세·위험 신호가 많음. 조심할 쪽</div>
+  <div class="muted" style="margin-top:6px">점수 = 추세 25 + 모멘텀 20 + 거래량 15 + 위치 20 + 위험 20 = 100점 만점. 일봉 차트 조건을 규칙으로 센 값이라 <b>"지금 차트 상태가 좋다/나쁘다"</b>는 뜻이지, 오른다·내린다는 보장이 아닙니다.<br>
+  <b>RS</b>(전 종목 모드): 같은 시장 종목 중 최근 1년 강도 순위. 90↑ 시장을 이끄는 종목 · 70↑ 강함 · 30↓ 약함.<br><b>미너비니 n/8</b>: 상승 추세 확인표 8가지 중 맞는 개수(8/8이면 모두 통과). <b>정리 점검</b>(빨간 표시): 이미 갖고 있다면 이익 실현·손절을 점검할 신호가 많다는 뜻.</div></div></details>`;
 const LEGAL = '<div class="legal">규칙으로 계산한 결과입니다(공부용). 매매 권유가 아니며 자동 주문은 없습니다. 시세: 네이버 증권(비공식, 지연·오류 가능).</div>';
 
 /* ───────── 시세 중계(내 구글 Apps Script) ───────── */
@@ -156,9 +167,9 @@ function drawScan(S) {
   if (S.conds.length) rows = rows.filter((x) => (S.mode === 'and' ? S.conds.every((c) => x.conds.includes(c)) : S.conds.some((c) => x.conds.includes(c))));
   rows.sort((a, b) => b.score - a.score);
   const D = lastScan.dropped;
-  out.innerHTML = `<div class="muted" style="font-size:12px;margin:0 2px 6px">${kTime(lastScan.at)} 계산 · ${lastScan.status === 'CLOSE' ? '장 마감 기준' : '장중(마지막 봉은 진행 중)'} · ${rows.length}종목 표시${D.etf ? ` · ETF ${D.etf}개 뺌` : ''}${D.val ? ` · 거래대금 작은 ${D.val}개 뺌` : ''}</div>
+  out.innerHTML = `${SCORE_HELP}<div class="muted" style="font-size:12px;margin:0 2px 6px">${kTime(lastScan.at)} 계산 · ${lastScan.status === 'CLOSE' ? '장 마감 기준' : '장중(마지막 봉은 진행 중)'} · ${rows.length}종목 표시${D.etf ? ` · ETF ${D.etf}개 뺌` : ''}${D.val ? ` · 거래대금 작은 ${D.val}개 뺌` : ''}</div>
     ${rows.map((x) => `<a class="item scrowk" href="#/c/${x.code}">
-      <div class="row spread"><div class="row" style="gap:10px;min-width:0">${scoreDot(x.score)}<div style="min-width:0"><div class="t ellip">${esc(x.name)} <span class="muted" style="font-size:12px">${x.code}</span></div>
+      <div class="row spread"><div class="row" style="gap:10px;min-width:0">${scoreCell(x.score)}<div style="min-width:0"><div class="t ellip">${esc(x.name)} <span class="muted" style="font-size:12px">${x.code}</span></div>
         <div class="muted" style="font-size:12px">거래대금 ${esc(x.valText || '-')}${x.vr ? ` · 거래량 ${x.vr.toFixed(1)}배` : ''}${x.rsi != null ? ` · RSI ${x.rsi.toFixed(0)}` : ''}</div></div></div>
         <div style="text-align:right;flex:none"><b>${won(x.price)}</b><div class="${updn(x.pct)}" style="font-size:13px;font-weight:700">${pct(x.pct)}</div></div></div>
       ${x.conds.length || x.sell >= 50 ? `<div class="chips" style="margin:6px 0 0;padding:0;flex-wrap:wrap">${x.conds.map((c) => `<span class="cbadge${S.conds.includes(c) ? ' hit' : ''}">${esc(KS.PRESETS[c].name)}</span>`).join('')}${x.sell >= 50 ? `<span class="cbadge warn">보유 중이면 정리 점검 ${x.sell}</span>` : ''}</div>` : ''}</a>`).join('') || '<div class="empty">조건에 맞는 종목이 없습니다. 조건을 줄이거나 다른 목록을 골라 보세요.</div>'}
@@ -194,7 +205,7 @@ async function viewWatch() {
       const x = qs.get(w.code) || {}, cs = toCs(m.data[w.code]);
       let sc = null, cond = [], sell = null;
       if (cs.length >= 130) { const I = KS.ind(cs); sc = KS.techScore(cs, I, cs.length - 1).score; cond = KS.matches(cs, I); sell = KS.sellScore(cs, I).score; }
-      return `<div class="item"><div class="row spread"><a class="row" style="gap:10px;min-width:0;color:inherit;text-decoration:none" href="#/c/${w.code}">${sc != null ? scoreDot(sc) : '<span class="sdot">-</span>'}<div style="min-width:0"><div class="t ellip">${esc(x.name || w.name)}</div><div class="muted" style="font-size:12px">${w.code}${x.valText ? ' · 거래대금 ' + esc(x.valText) : ''}${sell != null && sell >= 50 ? ' · <b style="color:var(--red)">정리 점검 ' + sell + '</b>' : ''}</div></div></a>
+      return `<div class="item"><div class="row spread"><a class="row" style="gap:10px;min-width:0;color:inherit;text-decoration:none" href="#/c/${w.code}">${scoreCell(sc)}<div style="min-width:0"><div class="t ellip">${esc(x.name || w.name)}</div><div class="muted" style="font-size:12px">${w.code}${x.valText ? ' · 거래대금 ' + esc(x.valText) : ''}${sell != null && sell >= 50 ? ' · <b style="color:var(--red)">정리 점검 ' + sell + '</b>' : ''}</div></div></a>
         <div class="row" style="flex:none"><div style="text-align:right"><b>${won(x.price)}</b><div class="${updn(x.pct)}" style="font-size:13px;font-weight:700">${pct(x.pct)}</div></div><button class="btn small" data-del="${w.code}" type="button" aria-label="빼기">✕</button></div></div>
         <div class="chips wbrow" data-wb="${w.code}"></div>
         <div class="dline" data-dl="${w.code}"></div>
@@ -268,19 +279,25 @@ async function viewTools(code, calcOnly) {
 }
 
 const API_REVIEW = `
-<p><b>이번 선택: 네이버 증권(키 없음)</b> — 순위·지금 가격·일/주/월봉·분봉·외국인/기관 수급·기업 지표·뉴스까지 한곳에서 됩니다. 단 공식 공개 API가 아니라 주소가 바뀌거나 막힐 수 있고, 웹 앱에서 직접 부르면 막혀서(CORS) 구글 스크립트 중계를 씁니다.</p>
-<h4>공식(키·계좌 필요)</h4><ul>
-<li><b>한국투자증권 KIS Open API</b> — REST·웹소켓, 실시간 시세·분봉·거래량 순위·수급·주문. 개인이 가장 많이 씀. 앱키 발급 필요.</li>
-<li><b>키움 REST API</b>(2025 공개) — 키움 계좌로 REST 사용. 예전 OpenAPI+는 윈도우 전용.</li>
-<li><b>LS증권 Open API</b>(옛 이베스트 xingAPI 후속) — REST·웹소켓.</li>
-<li><b>대신 CYBOS Plus</b> — 윈도우 전용(COM), 자동매매 개발자 다수.</li></ul>
-<h4>공공·무료</h4><ul>
-<li><b>공공데이터포털 금융위 주식시세정보</b> — 무료·공식, 하루 늦은 일봉만.</li>
-<li><b>KRX 정보데이터 Open API</b> — 일별 시세·투자자별 매매, 키 신청.</li>
-<li><b>OpenDART</b> — 공시·재무제표(뉴스보다 정확한 실적·공시 확인용).</li>
-<li><b>네이버 검색 API</b> — 종목 뉴스 검색(키 무료).</li></ul>
-<h4>파이썬 개발자들이 많이 쓰는 묶음</h4><ul><li>pykrx(KRX 일봉·수급) · FinanceDataReader(여러 출처 일봉) · mojito(한투 API 쉽게) · 야후(005930.KS, 비공식)</li></ul>
-<p class="muted">나중에 한투 키를 받으면 실시간·분봉·순위를 공식으로 바꿀 수 있습니다(지금 AI 마켓 스캐너 스크립트에 한투 연결 코드가 이미 있음).</p>`;
+<p class="muted" style="font-size:12px">2026-11-30 검토 — 무료만 채택, 유료·계좌 필요·윈도우 전용은 뺌. 직접 접속 시험 결과 기준.</p>
+<h4>✅ 지금 쓰는 것 (키 없음)</h4><ul>
+<li><b>네이버 증권</b>(비공식) — 순위·지금 가격·일/주/월봉·분봉·수급·재무·뉴스·공시 전부. 앱·중계·매일 계산의 기본 출처.</li>
+<li><b>야후 파이낸스</b>(비공식, 005930.KS / .KQ) — 네이버가 막히면 일봉을 대신 받는 <b>예비 출처</b>(매일 계산·중계 v11). 시총 상위 60종목 종가 교차 점검에도 씀.</li>
+<li><b>FinanceDataReader 공개 캐시</b>(깃허브) — 전 종목 종가 <b>교차 점검에만</b> 씀(라이선스 없음이라 다시 배포 안 함).</li></ul>
+<h4>🔑 무료 키만 넣으면 자동으로 켜짐 (깃허브 저장소 Secrets)</h4><ul>
+<li><b>OpenDART</b>(DART_API_KEY) — 개인은 가입 즉시 키, 하루 2만 회. 켜지면 CANSLIM 실적(EPS)을 네이버 대신 <b>공식 재무제표</b>로.</li>
+<li><b>KRX Open API</b>(KRX_API_KEY) — 회원가입 후 API별 승인. 켜지면 그날 공식 종가로 교차 점검.</li>
+<li><b>공공데이터포털 금융위 주식시세</b>(DATA_GO_KR_KEY) — 자동 승인, 하루 1만 회, 다음 영업일 13시 뒤 나옴. 켜지면 전날 공식 종가로 교차 점검(재배포 금지라 화면엔 안 씀).</li></ul>
+<h4>⏸ 보류 (무료지만 증권 계좌·회원 정보 필요)</h4><ul>
+<li><b>한국투자증권 KIS</b> — 계좌·앱키 필요. 연결 검토 끝남(중계에 넣는 방식).</li>
+<li><b>키움 REST</b> — 계좌 + 호출하는 IP를 미리 등록(최대 10개) → 사실상 집 PC 전용.</li>
+<li><b>LS증권 Open API</b> — 계좌 필요, 8080 포트.</li>
+<li><b>pykrx</b> — 2025-12-27부터 KRX 로그인 필수(아이디·비밀번호, 3개월마다 비밀번호 변경) → 자동화가 자주 끊김. 전 종목 투자자별 순매수가 꼭 필요할 때만.</li></ul>
+<h4>❌ 제외</h4><ul>
+<li><b>네이버 검색 API</b> — 2026-07-31부터 새 앱 등록 막힘, 2027-06-30 종료, 새 HUB는 "한시 무료" 후 유료 예정. 종목 뉴스는 지금 네이버 증권으로 이미 받음.</li>
+<li><b>키움 OpenAPI+</b>·<b>대신 CYBOS Plus</b> — 윈도우 32비트·HTS 로그인 필요, 웹 앱에서 못 씀.</li>
+<li><b>mojito</b> — 2024년 이후 관리 끊김. <b>FinanceDataReader 라이브러리</b> — 한국 일봉은 결국 네이버, 목록 기능 버그 많음.</li></ul>
+<p class="muted">자세한 검토: 참고자료\\시세데이터-출처검토.md</p>`;
 
 /* 모의 수익 계산기: 매수가·투자금(또는 수량)·익절/손절 → 손익·손익비·본전 승률·가격별 손익 */
 async function renderCalc(host, code) {

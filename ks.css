@@ -113,3 +113,12 @@ input[type=checkbox] { width: auto; }
 .sbcell { white-space: nowrap; }
 .dline { font-size: 12px; margin-top: 6px; line-height: 1.7; }
 .dline:empty { display: none; }
+
+/* 점수 한마디(스캐너·관심) */
+.scell { flex: none; display: inline-flex; flex-direction: column; align-items: center; gap: 3px; min-width: 52px; }
+.sword { display: inline-block; font-size: 11px; font-weight: 800; line-height: 1.5; border-radius: 5px; padding: 0 5px; color: #fff; background: #7A8299; white-space: nowrap; }
+.scorehelp { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin: 0 0 8px; font-size: 13px; }
+.scorehelp summary { cursor: pointer; font-weight: 700; }
+.scorehelp .shrow { display: flex; gap: 8px; align-items: baseline; margin-top: 6px; line-height: 1.5; }
+.scorehelp .shrow .sword { flex: none; min-width: 58px; text-align: center; }
+.scorehelp .shrow b { white-space: nowrap; }

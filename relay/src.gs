@@ -8,7 +8,7 @@
  * 배포: 배포 → 새 배포 → 유형 '웹 앱' → 실행: 나 → 액세스: 모든 사용자 → 나온 주소(…/exec)를 앱 ⚙️ 설정에 붙여 넣기.
  * 요청: GET …/exec?a=동작&…  응답: JSON { ok:true, … } 또는 { ok:false, error }
  */
-const VERSION = 10; // 10: 전 종목 계산 자료로 관심 종목 새로 걸림·빠짐·한 조건 모자람 알림(하루 한 번) · 9: 폰 알람 앱(ntfy) 연결 · 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록 · 4: 알림준비를 맨 위로 · 5: 비트코인·나스닥 급등락 알림(1분) · 6: 급등락 기준 5분봉 ±1% · 7: 알림 소리는 '차트확인'만 · 8: 3분봉 ±0.5% 추가·새벽(0~6시) 조용
+const VERSION = 11; // 11: 네이버 일봉이 막히면 야후 일봉으로 대신 · 10: 전 종목 계산 자료로 관심 종목 새로 걸림·빠짐·한 조건 모자람 알림(하루 한 번) · 9: 폰 알람 앱(ntfy) 연결 · 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록 · 4: 알림준비를 맨 위로 · 5: 비트코인·나스닥 급등락 알림(1분) · 6: 급등락 기준 5분봉 ±1% · 7: 알림 소리는 '차트확인'만 · 8: 3분봉 ±0.5% 추가·새벽(0~6시) 조용
 const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
 const SORTS = ['marketValue', 'quantTop', 'up', 'down', 'priceTop', 'searchTop'];
 const MKTS = ['KOSPI', 'KOSDAQ'];
@@ -148,9 +148,28 @@ function candles_(code, tf, from) {
   tf = tf_(tf);
   const start = /^\d{8}$/.test(from || '') ? from : ymd_(new Date(Date.now() - (tf === 'day' ? 760 : tf === 'week' ? 2200 : 5500) * 86400000));
   const url = `https://api.stock.naver.com/chart/domestic/${isIdx ? 'index' : 'item'}/${c}/${tf}?startDateTime=${start}0000&endDateTime=${ymd_(new Date())}2359`;
-  const a = JSON.parse(getText_(url, 300));
+  let a;
+  try { a = JSON.parse(getText_(url, 300)); }
+  catch (e) { if (tf !== 'day') throw e; return yahooDay_(c, isIdx); } // 네이버가 막히면 일봉만 야후(비공식, 키 없음)로 대신
   return a.map((k) => { const d = k.localDate; return [Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8)) - 9 * 3600e3, k.openPrice, k.highPrice, k.lowPrice, k.closePrice, k.accumulatedTradingVolume]; })
     .filter((k) => k[1] > 0 && k[4] > 0);
+}
+
+/* ── 예비 출처: 야후 파이낸스 일봉(비공식, 키 없음) — 네이버가 실패할 때만. 코스피 005930.KS, 코스닥 .KQ, 지수 ^KS11·^KQ11·^KS200 ── */
+function yahooDay_(c, isIdx) {
+  const sym = isIdx ? { KOSPI: '^KS11', KOSDAQ: '^KQ11', KPI200: '^KS200' }[c] : null;
+  const tries = sym ? [sym] : [c + '.KS', c + '.KQ'];
+  for (const s of tries) {
+    const r = UrlFetchApp.fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(s)}?range=2y&interval=1d`, { muteHttpExceptions: true }); // 브라우저 흉내 헤더를 붙이면 야후가 429로 막음
+    if (r.getResponseCode() !== 200) continue;
+    const j = JSON.parse(r.getContentText()), x = j.chart && j.chart.result && j.chart.result[0];
+    if (!x || !x.timestamp || !x.timestamp.length) continue;
+    const q = x.indicators.quote[0], out = [];
+    x.timestamp.forEach((ts, i) => { const d = ymd_(new Date(ts * 1000)); const t = Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8)) - 9 * 3600e3;
+      if (q.open[i] > 0 && q.close[i] > 0 && (!out.length || out[out.length - 1][0] !== t)) out.push([t, q.open[i], q.high[i], q.low[i], q.close[i], q.volume[i] || 0]); });
+    if (out.length) return out;
+  }
+  throw new Error('네이버·야후 모두 일봉을 못 받았습니다');
 }
 
 /* ── 분봉: 1분봉을 받아 n분봉으로 묶어 보냄(정규장 09:00~15:30만, 시간외 제외) ── */
