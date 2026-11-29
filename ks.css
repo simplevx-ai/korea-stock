@@ -85,3 +85,31 @@ input[type=checkbox] { width: auto; }
 .dk.event { background: #E4ECFC; color: #1C4FB0; border-color: #9DB8EE; } .dk.good { background: #E3F6EC; color: #0E6B3F; border-color: #8FD3AE; } .dk.release { background: #EEF0F4; color: #555; }
 .dt { line-height: 1.4; } .dd { font-size: 11px; white-space: nowrap; }
 .dbody { white-space: pre-wrap; font-size: 13px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin: 8px 0; max-height: 420px; overflow: auto; }
+
+/* 📅 매일 전 종목 계산(daily.js) */
+.srcchips .chip { font-weight: 700; }
+.dbadge { font-size: 12px; color: var(--muted); margin: 2px 2px 8px; line-height: 1.5; }
+.dbadge.late { color: #B26B00; }
+.ccnt { display: inline-block; margin-left: 5px; font-size: 11px; font-weight: 800; padding: 0 6px; border-radius: 999px; background: var(--line); color: var(--ink); vertical-align: 1px; }
+.chip.on .ccnt { background: rgba(0,0,0,.14); color: inherit; }
+.rsb { display: inline-block; min-width: 44px; text-align: center; font-size: 12px; font-weight: 800; border-radius: 6px; padding: 1px 6px; background: var(--line); color: var(--ink); }
+.rsb.r90 { background: #C62828; color: #fff; } .rsb.r70 { background: #EF6C00; color: #fff; } .rsb.r0 { background: #2F6FE0; color: #fff; }
+.rsb.big { font-size: 20px; padding: 8px 10px; min-width: 84px; border-radius: 10px; }
+.mmgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; font-size: 13px; margin: 6px 0; }
+.mmgrid .no { color: var(--muted); }
+@media (max-width: 460px) { .mmgrid { grid-template-columns: 1fr; } }
+.wxhead { display: flex; align-items: center; gap: 12px; margin: 6px 0; }
+.wxscore { flex: none; font-size: 26px; font-weight: 900; width: 60px; height: 60px; border-radius: 50%; display: grid; place-items: center; color: #fff; background: #7A8299; }
+.wx-sun .wxscore { background: #1F9D63; } .wx-cloud .wxscore { background: #6FA83A; } .wx-gray .wxscore { background: #D9822B; } .wx-rain .wxscore { background: #C93636; }
+.brtbl td.bg-up { background: rgba(214,69,69,.13); } .brtbl td.bg-dn { background: rgba(47,111,224,.13); }
+.brtbl td.good { color: #1F9D63; font-weight: 700; } .brtbl td.bad { color: #C93636; font-weight: 700; }
+.secrow { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.secrow .rk { width: 56px; flex: none; font-weight: 800; }
+.secrow .nm { flex: 1; min-width: 0; }
+.mv { font-size: 11px; } .mv.up { color: var(--up); } .mv.dn { color: var(--dn); }
+.linkbtn { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.leadlink { display: inline-block; margin: 2px 8px 0 0; color: inherit; }
+.secmem { margin-top: 6px; border-left: 3px solid var(--line); padding-left: 8px; }
+.sbcell { white-space: nowrap; }
+.dline { font-size: 12px; margin-top: 6px; line-height: 1.7; }
+.dline:empty { display: none; }

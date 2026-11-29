@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.3.0';
 const DEFAULT_RELAY = 'https://script.google.com/macros/s/AKfycbxrf7qnRQg1GLyMW9zk_jSWHM_3GIXLOBvT3NaUZT6Tk8cNqQmxBeSZzbP1kBj2vjKd/exec'; // 배포한 중계 주소(키 없음, 공개돼도 정해 둔 네이버 시세만 돌려줌)
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
@@ -91,18 +91,29 @@ let lastScan = null;
 async function viewScan() {
   setTitle('한국 주식 스캐너');
   const live = takeView();
-  const S = Object.assign({ mkt: 'KOSPI', sort: 'quantTop', noEtf: true, minVal: true, conds: [], mode: 'or', n: 40 }, await KV.get('scanOpt', {}));
+  const S = Object.assign({ src: 'live', mkt: 'KOSPI', sort: 'quantTop', noEtf: true, minVal: true, conds: [], mode: 'or', n: 40, dm: 'ALL', dsort: 'rs', dconds: [], dn: 60 }, await KV.get('scanOpt', {}));
   const chip = (on, attr, label) => `<button class="chip${on ? ' on' : ''}" type="button" ${attr}>${label}</button>`;
-  view().innerHTML = `<div id="sc_mk"></div>
+  const srcChips = `<div class="chips srcchips">${chip(S.src === 'daily', 'data-src="daily"', '📅 전 종목 (매일 계산)')}${chip(S.src !== 'daily', 'data-src="live"', '⚡ 지금 (순위 상위)')}</div>`;
+  if (S.src === 'daily') { // 전 종목 모드: 매일 장 마감 뒤 계산해 둔 data/daily.json (daily.js)
+    view().innerHTML = `<div id="sc_mk"></div>${srcChips}<div id="sc_daily"></div>${LEGAL}`;
+    view().querySelectorAll('[data-src]').forEach((b) => (b.onclick = async () => { S.src = b.dataset.src; await KV.set('scanOpt', S); viewScan(); }));
+    getMarket().then(({ d }) => { if (live() && $('#sc_mk')) $('#sc_mk').innerHTML = MK.strip(d); }).catch(() => {});
+    DAILY.scan($('#sc_daily'), S, async (fn) => { await KV.set('scanOpt', S); if (live()) fn(); });
+    return;
+  }
+  view().innerHTML = `<div id="sc_mk"></div>${srcChips}
     <div class="card"><div class="chips">${['KOSPI', 'KOSDAQ'].map((m) => chip(S.mkt === m, `data-mkt="${m}"`, m === 'KOSPI' ? '코스피' : '코스닥')).join('')}</div>
       <div class="chips">${SORTS.map(([k, n]) => chip(S.sort === k, `data-sort="${k}"`, n)).join('')}</div>
       <div class="chips">${chip(S.noEtf, 'data-tg="noEtf"', 'ETF·ETN 빼기')}${chip(S.minVal, 'data-tg="minVal"', '거래대금 30억 미만 빼기')}</div>
       <div class="muted" style="font-size:13px;margin:4px 0">조건검색 (고르면 맞는 종목만 · 안 고르면 전부 점수순)</div>
       <div class="chips wrapchips">${Object.entries(KS.PRESETS).map(([k, p]) => chip(S.conds.includes(k), `data-cond="${k}"`, esc(p.name))).join('')}</div>
+      <div id="sc_cntnote" class="muted" style="font-size:11px;margin:-2px 0 4px"></div>
       ${S.conds.length > 1 ? `<div class="chips">${chip(S.mode === 'or', 'data-mode="or"', '하나라도 맞으면')}${chip(S.mode === 'and', 'data-mode="and"', '모두 맞아야')}</div>` : ''}
       <button class="btn primary block" id="sc_go" type="button">🔍 스캔 (상위 ${S.n}종목 일봉 계산)</button></div>
     <div id="sc_out">${lastScan && lastScan.key === JSON.stringify([S.mkt, S.sort, S.noEtf, S.minVal]) ? '' : '<div class="empty">🔍 스캔을 누르면 목록 종목의 일봉으로 진입 점수와 조건을 계산합니다.</div>'}</div>${LEGAL}`;
   const save = async () => { await KV.set('scanOpt', S); viewScan(); };
+  view().querySelectorAll('[data-src]').forEach((b) => (b.onclick = () => { S.src = b.dataset.src; save(); }));
+  DAILY.fillChipCounts(view(), S.mkt); // 조건 옆에 '어제 장 마감 전 종목 중 맞는 수'
   view().querySelectorAll('[data-mkt]').forEach((b) => (b.onclick = () => { S.mkt = b.dataset.mkt; save(); }));
   view().querySelectorAll('[data-sort]').forEach((b) => (b.onclick = () => { S.sort = b.dataset.sort; save(); }));
   view().querySelectorAll('[data-tg]').forEach((b) => (b.onclick = () => { S[b.dataset.tg] = !S[b.dataset.tg]; save(); }));
@@ -186,9 +197,11 @@ async function viewWatch() {
       return `<div class="item"><div class="row spread"><a class="row" style="gap:10px;min-width:0;color:inherit;text-decoration:none" href="#/c/${w.code}">${sc != null ? scoreDot(sc) : '<span class="sdot">-</span>'}<div style="min-width:0"><div class="t ellip">${esc(x.name || w.name)}</div><div class="muted" style="font-size:12px">${w.code}${x.valText ? ' · 거래대금 ' + esc(x.valText) : ''}${sell != null && sell >= 50 ? ' · <b style="color:var(--red)">정리 점검 ' + sell + '</b>' : ''}</div></div></a>
         <div class="row" style="flex:none"><div style="text-align:right"><b>${won(x.price)}</b><div class="${updn(x.pct)}" style="font-size:13px;font-weight:700">${pct(x.pct)}</div></div><button class="btn small" data-del="${w.code}" type="button" aria-label="빼기">✕</button></div></div>
         <div class="chips wbrow" data-wb="${w.code}"></div>
+        <div class="dline" data-dl="${w.code}"></div>
         ${cond.length ? `<div class="chips" style="margin:6px 0 0;padding:0;flex-wrap:wrap">${cond.map((c) => `<span class="cbadge">${esc(KS.PRESETS[c].name)}</span>`).join('')}</div>` : ''}</div>`;
     }).join('');
     watchBadges(W, live); // 투자경고·공매도 과열 등(공시 기준)
+    DAILY.watch($('#w_list')); // RS·미너비니·새로 걸림/빠짐·한 조건 모자람(매일 계산)
     view().querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => { await KV.set('watch', (await getWatch()).filter((x) => x.code !== b.dataset.del)); syncAlerts(true); viewWatch(); }));
   } catch (e) { if (live()) $('#w_list').innerHTML = errBox(e, true); }
 }
@@ -197,7 +210,8 @@ async function viewWatch() {
 async function viewNews() {
   setTitle('시장·뉴스');
   const live = takeView();
-  view().innerHTML = `<div id="n_mk">${loading('시장 전체 정보를 받는 중…')}</div><div id="n_news"></div>${LEGAL}`;
+  view().innerHTML = `<div id="n_daily">${loading('시장 날씨·시장폭·업종 순위를 받는 중…')}</div><div id="n_mk">${loading('시장 전체 정보를 받는 중…')}</div><div id="n_news"></div>${LEGAL}`;
+  DAILY.market($('#n_daily')).catch(() => {}); // 매일 계산: 시장 날씨·시장폭·업종 순위·조건 성적표
   // 시장 카드와 뉴스는 따로 그림(하나가 실패해도 다른 하나는 보이게)
   (async () => {
     try {
@@ -238,7 +252,7 @@ async function viewTools(code, calcOnly) {
         <li>나온 주소(…/exec)를 위 칸에 붙여 넣고 저장 → 연결 확인</li></ol>
         <button class="btn" id="t_code" type="button">📋 중계 코드 복사</button></details></div>
     <div class="card"><h2>📚 시세·데이터 출처 검토</h2><div class="md">${API_REVIEW}</div></div>
-    <div class="card"><h2>ℹ️ 앱 정보</h2><div class="muted" style="font-size:13px;line-height:1.6">한국 주식 스캐너 v${APP_VERSION} · 백테스트 전략 ${esc(STRATS.VERSION)}<br>시세는 네이버 증권(비공식 주소)을 내 구글 스크립트가 대신 받아 옵니다. 네이버가 주소를 바꾸면 멈출 수 있습니다.<br>매도 세금(2026년): 코스피 0.20%(거래세 0.05%+농특세 0.15%) · 코스닥 0.20%. 수수료는 증권사마다 다름(기본 0.015%로 계산).<br>점수·가격대·계획은 정해 둔 규칙의 계산 결과이며 매매 권유가 아닙니다. 자동 주문 기능은 없습니다.</div>
+    <div class="card"><h2>ℹ️ 앱 정보</h2><div class="muted" style="font-size:13px;line-height:1.6">한국 주식 스캐너 v${APP_VERSION} · 백테스트 전략 ${esc(STRATS.VERSION)}<br>시세는 네이버 증권(비공식 주소)을 내 구글 스크립트가 대신 받아 옵니다. 네이버가 주소를 바꾸면 멈출 수 있습니다.<br>📅 전 종목 계산(RS·미너비니·CANSLIM·시장 날씨·업종 순위·성적표)은 평일 장 마감 뒤 깃허브가 자동으로 만들어 올립니다(한국 16:20·18:30).<br>매도 세금(2026년): 코스피 0.20%(거래세 0.05%+농특세 0.15%) · 코스닥 0.20%. 수수료는 증권사마다 다름(기본 0.015%로 계산).<br>점수·가격대·계획은 정해 둔 규칙의 계산 결과이며 매매 권유가 아닙니다. 자동 주문 기능은 없습니다.</div>
       ${updButton(APP_VERSION)}</div>`}`;
   renderCalc($('#calcBody'), code);
   if ($('#t_alert')) renderAlertTools($('#t_alert'));

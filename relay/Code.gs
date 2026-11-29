@@ -8,7 +8,7 @@
  * 배포: 배포 → 새 배포 → 유형 '웹 앱' → 실행: 나 → 액세스: 모든 사용자 → 나온 주소(…/exec)를 앱 ⚙️ 설정에 붙여 넣기.
  * 요청: GET …/exec?a=동작&…  응답: JSON { ok:true, … } 또는 { ok:false, error }
  */
-const VERSION = 9; // 9: 폰 알람 앱(ntfy) 연결 · 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록 · 4: 알림준비를 맨 위로 · 5: 비트코인·나스닥 급등락 알림(1분) · 6: 급등락 기준 5분봉 ±1% · 7: 알림 소리는 '차트확인'만 · 8: 3분봉 ±0.5% 추가·새벽(0~6시) 조용
+const VERSION = 10; // 10: 전 종목 계산 자료로 관심 종목 새로 걸림·빠짐·한 조건 모자람 알림(하루 한 번) · 9: 폰 알람 앱(ntfy) 연결 · 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록 · 4: 알림준비를 맨 위로 · 5: 비트코인·나스닥 급등락 알림(1분) · 6: 급등락 기준 5분봉 ±1% · 7: 알림 소리는 '차트확인'만 · 8: 3분봉 ±0.5% 추가·새벽(0~6시) 조용
 const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
 const SORTS = ['marketValue', 'quantTop', 'up', 'down', 'priceTop', 'searchTop'];
 const MKTS = ['KOSPI', 'KOSDAQ'];
@@ -379,10 +379,40 @@ function alertRun() {
         });
       }
     }
+    // ④ 전 종목 계산(매일 장 마감 뒤 새 자료가 올라오면 한 번): 관심 종목의 새로 걸림·빠짐·한 조건 모자람
+    if (opts.daily !== false && watch.length && N.hm >= 1600) { try { msgs.push.apply(msgs, dailyWatch_(watch)); } catch (e) { /* 자료가 없거나 늦으면 다음 10분에 다시 */ } }
     if (changed) setJ_('ALERTS', rules);
     if (msgs.length) discord_(`🇰🇷 **한국 주식 알림** ${Utilities.formatDate(new Date(), 'Asia/Seoul', 'M/d HH:mm')}\n` + msgs.join('\n'));
     P.setProperty('LAST_RUN', new Date().toISOString()); P.deleteProperty('LAST_ERR');
   } catch (err) { P.setProperty('LAST_ERR', new Date().toISOString() + ' ' + String(err && err.message || err)); }
+}
+
+/* 전 종목 계산 자료(앱 data/daily.json — GitHub Actions가 평일 장 마감 뒤 만듦)에서 관심 종목 소식만 골라 줄로 만듦.
+ * 같은 기준일 자료는 한 번만(DAILY_ASOF). 볼 것: 조건에 새로 걸림 🆕 · 빠짐 · 미너비니 7/8(한 조건만 모자람) · CANSLIM 4/7 */
+const DAILY_URL = 'https://simplevx-ai.github.io/korea-stock/data/daily.json';
+function dailyWatch_(watch) {
+  const P = PROPS(), r = UrlFetchApp.fetch(DAILY_URL + '?t=' + Date.now(), { muteHttpExceptions: true });
+  if (r.getResponseCode() !== 200) return [];
+  const d = JSON.parse(r.getContentText('UTF-8'));
+  if (!d.asOf || P.getProperty('DAILY_ASOF') === d.asOf) return [];
+  P.setProperty('DAILY_ASOF', d.asOf);
+  const F = {}; d.fields.forEach((f, i) => { F[f] = i; });
+  const by = {}; d.stocks.forEach((s) => { by[s[F.code]] = s; });
+  const bit = (b, j) => b != null && !!(b & (1 << j)), nb = (b) => { let n = 0; while (b) { n += b & 1; b >>>= 1; } return n; };
+  const lines = [];
+  watch.forEach((w) => {
+    const s = by[w.code]; if (!s) return;
+    const p = s[F.p], y = s[F.y], mm = s[F.mm] || 0, cs = s[F.cs], parts = [];
+    const nw = d.presets.filter((_, j) => bit(p, j) && y != null && !bit(y, j)).map((x) => x[1]);
+    const out = d.presets.filter((_, j) => !bit(p, j) && bit(y, j)).map((x) => x[1]);
+    if (nw.length) parts.push('🆕 ' + nw.join(', '));
+    if (out.length) parts.push('빠짐: ' + out.join(', '));
+    if (nb(mm) === 7) parts.push('미너비니 7/8 — 한 조건만 모자람: ' + d.mm[d.mm.findIndex((_, k) => !bit(mm, k))]);
+    if (cs != null && nb(cs) === 4) parts.push('CANSLIM 4/7 (하나만 더 맞으면 5)');
+    if (parts.length) lines.push(`📅 **${s[F.name]}** RS ${s[F.rs] == null ? '-' : s[F.rs]} · ${parts.join(' · ')}`);
+  });
+  if (lines.length) lines.unshift(`— 전 종목 계산 ${+d.asOf.slice(4, 6)}/${+d.asOf.slice(6, 8)} 장 마감 기준 —`);
+  return lines;
 }
 
 /* 업종 등락 하루 기록(최근 40거래일) — 며칠째 강한/약한 업종인지 보려고 */

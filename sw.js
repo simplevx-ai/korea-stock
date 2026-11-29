@@ -1,6 +1,6 @@
 // 앱 화면 파일을 폰에 저장해 인터넷 없이도 열리게 한다(시세는 항상 새로 받음).
-const CACHE = 'ks-v1.2.1';
-const FILES = ['./', 'index.html', 'updater.js', 'style.css', 'ks.css', 'net.js', 'scan.js', 'zones.js', 'levels.js', 'signal.js', 'strategies.js', 'backtest.js', 'app.js', 'view-stock.js', 'view-bt.js', 'view-market.js', 'view-extra.js', 'events.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
+const CACHE = 'ks-v1.3.0';
+const FILES = ['./', 'index.html', 'updater.js', 'style.css', 'ks.css', 'net.js', 'scan.js', 'zones.js', 'levels.js', 'signal.js', 'strategies.js', 'backtest.js', 'app.js', 'view-stock.js', 'view-bt.js', 'view-market.js', 'view-extra.js', 'events.js', 'lead.js', 'daily.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));

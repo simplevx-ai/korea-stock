@@ -36,6 +36,7 @@ async function viewStock(code, tf) {
       <div class="row wrap" style="margin-top:8px"><button class="btn small" id="s_watch" type="button">${inWatch ? '⭐ 관심 빼기' : '☆ 관심 추가'}</button><a class="btn small" href="#/bt/${code}">🧪 백테스트</a><a class="btn small" href="#/t/calc/${code}">🧮 계산기</a><a class="btn small" href="https://m.stock.naver.com/domestic/stock/${code}/total" target="_blank" rel="noopener">네이버에서 보기</a></div></div>
 
     <div id="s_warn"></div>
+    <div id="s_lead"></div>
     <div class="card"><div class="chips">${CTF.map(([k, n]) => `<a class="chip${k === tf ? ' on' : ''}" href="#/c/${code}/${k}">${n}</a>`).join('')}</div>
       <canvas id="s_cv" class="chart" aria-label="캔들 차트"></canvas>
       <div class="legend"><span style="color:#E8A317">━ 5일</span><span style="color:#D64545">━ 20일</span><span style="color:#1F9D63">━ 60일</span><span style="color:#8E5CF0">━ 120일</span><span style="color:#888">┅ 볼린저</span><span style="color:#E8A317">▮ 매물대 최다</span></div>
@@ -81,6 +82,7 @@ async function viewStock(code, tf) {
   $('#s_budget').onchange = async (e) => { const v = Math.max(100000, Number(e.target.value) || 0); await KV.set('budget', v); viewStock(code, tf); };
 
   stockExtras(code, name, P, price, live); // 호가·경고·공시·일정·알림(view-extra.js) — 늦게 와도 위 내용은 먼저 보임
+  DAILY.stock($('#s_lead'), code).catch(() => {}); // RS·미너비니·CANSLIM(매일 계산)
   // 차트(선택한 봉)
   const cv = $('#s_cv');
   const draw = (c, label) => { if (!live()) return; drawKChart(cv, c); $('#s_cvmsg').textContent = `${label} · 최근 ${Math.min(c.length, 120)}봉 · 빨강=오름 파랑=내림`; };

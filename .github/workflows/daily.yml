@@ -1,0 +1,41 @@
+# 매일 전 종목 계산 — 평일 장 마감 뒤 코스피·코스닥 보통주 전부를 계산해 data/daily.json으로 올린다.
+# 시간(한국): 16:20 · 18:30 두 번(앞 실행이 늦거나 실패했을 때 대비, 같은 날짜면 두 번째는 건너뜀). 손으로: Actions → 이 작업 → Run workflow
+name: 매일 전 종목 계산
+on:
+  schedule:
+    - cron: '20 7 * * 1-5'
+    - cron: '30 9 * * 1-5'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: daily-build
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 계산 시험
+        run: node tests/lead.test.mjs
+      - name: 전 종목 계산
+        env:
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
+        run: node tools/build-daily.mjs
+      - name: 바뀌었으면 올리고 사이트 다시 만들기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/daily.json
+          if git diff --cached --quiet; then echo "바뀐 것 없음"; exit 0; fi
+          git commit -m "data: 전 종목 계산 $(node -p "require('./data/daily.json').asOf")"
+          git pull --rebase --autostash
+          git push
+          gh api -X POST "repos/${{ github.repository }}/pages/builds" || echo "사이트 다시 만들기 요청 실패(자동으로 될 수 있음)"
