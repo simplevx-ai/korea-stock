@@ -64,6 +64,7 @@ input[type=checkbox] { width: auto; }
 .secchip { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 999px; padding: 5px 10px; font-size: 13px; cursor: pointer; }
 .secchip.up b { color: var(--up); } .secchip.dn b { color: var(--dn); } .secchip.sel { outline: 2px solid var(--blue); }
 .mkstrip { display: block; margin: 0 0 12px; padding: 9px 12px; border-radius: 12px; font-size: 13px; color: var(--ink); text-decoration: none; line-height: 1.5; }
+.mkstrip .muted { color: var(--ink); font-size: 13px; font-weight: 700; white-space: nowrap; } /* 색 띠 위 글자 대비 4.5 이상 */
 .mkcard h4 { margin: 14px 0 2px; }
 /* 호가 */
 .ob { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
