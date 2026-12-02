@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.3.2';
+const APP_VERSION = '1.3.3';
 const DEFAULT_RELAY = 'https://script.google.com/macros/s/AKfycbxrf7qnRQg1GLyMW9zk_jSWHM_3GIXLOBvT3NaUZT6Tk8cNqQmxBeSZzbP1kBj2vjKd/exec'; // 배포한 중계 주소(키 없음, 공개돼도 정해 둔 네이버 시세만 돌려줌)
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
@@ -94,6 +94,19 @@ async function render() {
   location.hash = '#/';
 }
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+// 실시간: 화면에 보이는 가격 칸(data-lp)만 20초마다 중계 'quote' 한 번으로 새로 바꿈. 장 시간(평일 8~20시, NXT 포함) 밖에는 쉼(중계 한도 아끼기)
+setInterval(async () => {
+  const els = [...document.querySelectorAll('[data-lp]')], now = new Date(), h = now.getHours();
+  if (!els.length || document.visibilityState !== 'visible' || now.getDay() % 6 === 0 || h < 8 || h >= 20) return;
+  let d; try { d = await api('quote', { codes: [...new Set(els.map((e) => e.dataset.lp))].slice(0, 50).join(',') }, 15e3); } catch { return; }
+  const Q = {}; (d.items || []).forEach((x) => { if (x.price > 0) Q[x.code] = x; });
+  els.forEach((el) => {
+    const x = Q[el.dataset.lp]; if (!x) return;
+    if (el.dataset.k === 'p') { el.textContent = won(x.price); return; }
+    el.className = updn(x.pct);
+    el.textContent = el.dataset.k === 'c2' ? (x.chg != null ? (x.chg > 0 ? '▲' : x.chg < 0 ? '▼' : '') + won(Math.abs(x.chg)) : '') + ' ' + pct(x.pct) : pct(x.pct);
+  });
+}, 20e3);
 $('#backBtn').addEventListener('click', () => (history.length > 1 ? history.back() : (location.hash = '#/')));
 
 /* ═════════ 📊 스캐너 ═════════ */
@@ -171,7 +184,7 @@ function drawScan(S) {
     ${rows.map((x) => `<a class="item scrowk" href="#/c/${x.code}">
       <div class="row spread"><div class="row" style="gap:10px;min-width:0">${scoreCell(x.score)}<div style="min-width:0"><div class="t ellip">${esc(x.name)} <span class="muted" style="font-size:12px">${x.code}</span></div>
         <div class="muted" style="font-size:12px">거래대금 ${esc(x.valText || '-')}${x.vr ? ` · 거래량 ${x.vr.toFixed(1)}배` : ''}${x.rsi != null ? ` · RSI ${x.rsi.toFixed(0)}` : ''}</div></div></div>
-        <div style="text-align:right;flex:none"><b>${won(x.price)}</b><div class="${updn(x.pct)}" style="font-size:13px;font-weight:700">${pct(x.pct)}</div></div></div>
+        <div style="text-align:right;flex:none"><b data-lp="${x.code}" data-k="p">${won(x.price)}</b><div data-lp="${x.code}" data-k="c" class="${updn(x.pct)}" style="font-size:13px;font-weight:700">${pct(x.pct)}</div></div></div>
       ${x.conds.length || x.sell >= 50 ? `<div class="chips" style="margin:6px 0 0;padding:0;flex-wrap:wrap">${x.conds.map((c) => `<span class="cbadge${S.conds.includes(c) ? ' hit' : ''}">${esc(KS.PRESETS[c].name)}</span>`).join('')}${x.sell >= 50 ? `<span class="cbadge warn">보유 중이면 정리 점검 ${x.sell}</span>` : ''}</div>` : ''}</a>`).join('') || '<div class="empty">조건에 맞는 종목이 없습니다. 조건을 줄이거나 다른 목록을 골라 보세요.</div>'}
     ${lastScan.rows.some((x) => x.err) ? `<div class="muted" style="font-size:12px">일봉이 모자라 뺀 종목(신규 상장 등): ${lastScan.rows.filter((x) => x.err).map((x) => esc(x.name)).join(', ')}</div>` : ''}`;
 }
@@ -206,7 +219,7 @@ async function viewWatch() {
       let sc = null, cond = [], sell = null;
       if (cs.length >= 130) { const I = KS.ind(cs); sc = KS.techScore(cs, I, cs.length - 1).score; cond = KS.matches(cs, I); sell = KS.sellScore(cs, I).score; }
       return `<div class="item"><div class="row spread"><a class="row" style="gap:10px;min-width:0;color:inherit;text-decoration:none" href="#/c/${w.code}">${scoreCell(sc)}<div style="min-width:0"><div class="t ellip">${esc(x.name || w.name)}</div><div class="muted" style="font-size:12px">${w.code}${x.valText ? ' · 거래대금 ' + esc(x.valText) : ''}${sell != null && sell >= 50 ? ' · <b style="color:var(--red)">정리 점검 ' + sell + '</b>' : ''}</div></div></a>
-        <div class="row" style="flex:none"><div style="text-align:right"><b>${won(x.price)}</b><div class="${updn(x.pct)}" style="font-size:13px;font-weight:700">${pct(x.pct)}</div></div><button class="btn small" data-del="${w.code}" type="button" aria-label="빼기">✕</button></div></div>
+        <div class="row" style="flex:none"><div style="text-align:right"><b data-lp="${w.code}" data-k="p">${won(x.price)}</b><div data-lp="${w.code}" data-k="c" class="${updn(x.pct)}" style="font-size:13px;font-weight:700">${pct(x.pct)}</div></div><button class="btn small" data-del="${w.code}" type="button" aria-label="빼기">✕</button></div></div>
         <div class="chips wbrow" data-wb="${w.code}"></div>
         <div class="dline" data-dl="${w.code}"></div>
         ${cond.length ? `<div class="chips" style="margin:6px 0 0;padding:0;flex-wrap:wrap">${cond.map((c) => `<span class="cbadge">${esc(KS.PRESETS[c].name)}</span>`).join('')}</div>` : ''}</div>`;

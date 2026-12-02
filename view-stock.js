@@ -31,7 +31,7 @@ async function viewStock(code, tf) {
 
   view().innerHTML = `
     <div class="card"><div class="row spread"><div><b style="font-size:18px">${esc(name)}</b> <span class="muted">${code}</span>${info && info.stockEndType && info.stockEndType !== 'stock' ? ` <span class="cbadge">${esc(info.stockEndType.toUpperCase())}</span>` : ''}</div>
-      <div style="text-align:right"><b style="font-size:20px">${won(price)}</b><div class="${updn(Q.pct)}" style="font-weight:700">${Q.chg != null ? (Q.chg > 0 ? '▲' : Q.chg < 0 ? '▼' : '') + won(Math.abs(Q.chg)) : ''} ${pct(Q.pct)}</div></div></div>
+      <div style="text-align:right"><b data-lp="${code}" data-k="p" style="font-size:20px">${won(price)}</b><div data-lp="${code}" data-k="c2" class="${updn(Q.pct)}" style="font-weight:700">${Q.chg != null ? (Q.chg > 0 ? '▲' : Q.chg < 0 ? '▼' : '') + won(Math.abs(Q.chg)) : ''} ${pct(Q.pct)}</div></div></div>
       <div class="muted" style="font-size:12px;margin-top:4px">${Q.status === 'OPEN' ? '장중 — 오늘 봉은 아직 진행 중이라 점수가 바뀔 수 있음' : `기준: ${kDate(last.t)} 종가`}${Q.valText ? ` · 거래대금 ${esc(Q.valText)}` : ''}</div>
       <div class="row wrap" style="margin-top:8px"><button class="btn small" id="s_watch" type="button">${inWatch ? '⭐ 관심 빼기' : '☆ 관심 추가'}</button><a class="btn small" href="#/bt/${code}">🧪 백테스트</a><a class="btn small" href="#/t/calc/${code}">🧮 계산기</a><a class="btn small" href="https://m.stock.naver.com/domestic/stock/${code}/total" target="_blank" rel="noopener">네이버에서 보기</a></div></div>
 
