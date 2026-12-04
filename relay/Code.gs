@@ -37,6 +37,19 @@ function 급등락준비() {
 }
 /** 급등락 알림 끄기 */
 function 급등락끄기() { ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'spikeRun').forEach((t) => ScriptApp.deleteTrigger(t)); Logger.log('급등락 알림을 껐습니다'); }
+/** v13 폰 알람(텔레그램): 스크립트 속성 TELEGRAM_BOT_TOKEN(봇 토큰, 사용자가 직접 입력)·TELEGRAM_CHAT_ID(없으면 본인 채팅). 급등락 때 '🚨 차트확인' + 급등·급락 줄 */
+function tgAlarm_(msg) {
+  const P = PROPS(), tok = String(P.getProperty('TELEGRAM_BOT_TOKEN') || '').trim(), chat = String(P.getProperty('TELEGRAM_CHAT_ID') || '8272413772').trim();
+  if (!tok) return false;
+  try {
+    const r = UrlFetchApp.fetch('https://api.telegram.org/bot' + tok + '/sendMessage', { method: 'post', contentType: 'application/json', muteHttpExceptions: true, payload: JSON.stringify({ chat_id: chat, text: '🚨 차트확인\n' + String(msg).slice(0, 300) }) });
+    if (r.getResponseCode() < 300) return true;
+    P.setProperty('TG_ERR', new Date().toISOString() + ' ' + r.getResponseCode() + ' ' + r.getContentText().slice(0, 200)); Logger.log('텔레그램 응답 ' + r.getResponseCode() + ' (TG_ERR 속성에 이유)');
+    return false;
+  } catch (e) { P.setProperty('TG_ERR', new Date().toISOString() + ' ' + String(e.message).split(tok).join('***')); Logger.log('텔레그램 오류 (TG_ERR 속성에 이유)'); return false; }
+}
+/** 텔레그램 폰 알람 시험(디스코드로는 안 보냄) */
+function 텔레그램알람_시험() { Logger.log(tgAlarm_('시험 알람 — 급등락 때 이렇게 옵니다(06:00~23:59)') ? '✅ 텔레그램 시험 알람 보냄' : '❌ 실패 — 스크립트 속성 TELEGRAM_BOT_TOKEN 확인(TG_ERR 속성에 이유)'); }
 /** 폰 알람 앱(ntfy) 연결: 처음 한 번 실행하면 나만의 구독 이름을 만들고(실행 로그에 나옴) 시험 알람을 보냄. 폰 ntfy 앱에서 그 이름을 구독하면 급등락 때 '차트확인' 알람이 울림 */
 function ntfy준비() {
   const P = PROPS();
@@ -499,7 +512,8 @@ function spikeSend_(text) {
   // 폰 알람 앱(ntfy): 급등·급락 줄만 짧게(굵은 글씨 표시 빼고)
   const lines = String(text).replace(/@everyone\s*/g, '').replace(/\*\*/g, '').split('\n').map((x) => x.trim()).filter(Boolean);
   const hit = lines.filter((x) => /급등|급락/.test(x) && /%/.test(x));
-  const nOk = ntfySend_((hit.length ? hit : lines).join('\n'));
+  const short = (hit.length ? hit : lines).join('\n');
+  const nOk = tgAlarm_(short) || ntfySend_(short); // v13: 폰 알람은 텔레그램 먼저(ntfy는 구글 공용 IP라 하루 한도가 남들과 같이 소진됨)
   const u = PROPS().getProperty('WEBHOOK_SPIKE') || PROPS().getProperty('WEBHOOK'); if (!u) return nOk; // 급등락 전용 채널 우선
   const post = (body) => UrlFetchApp.fetch(u, { method: 'post', contentType: 'application/json', muteHttpExceptions: true, payload: JSON.stringify(body) }).getResponseCode() < 300;
   const ok = post({ content: '차트확인 @everyone', tts: true, allowed_mentions: { parse: ['everyone'] } });
