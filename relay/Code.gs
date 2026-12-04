@@ -8,7 +8,7 @@
  * 배포: 배포 → 새 배포 → 유형 '웹 앱' → 실행: 나 → 액세스: 모든 사용자 → 나온 주소(…/exec)를 앱 ⚙️ 설정에 붙여 넣기.
  * 요청: GET …/exec?a=동작&…  응답: JSON { ok:true, … } 또는 { ok:false, error }
  */
-const VERSION = 12; // 12: 급등락은 WEBHOOK_SPIKE 채널로(없으면 WEBHOOK) · 11: 네이버 일봉이 막히면 야후 일봉으로 대신 · 10: 전 종목 계산 자료로 관심 종목 새로 걸림·빠짐·한 조건 모자람 알림(하루 한 번) · 9: 폰 알람 앱(ntfy) 연결 · 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록 · 4: 알림준비를 맨 위로 · 5: 비트코인·나스닥 급등락 알림(1분) · 6: 급등락 기준 5분봉 ±1% · 7: 알림 소리는 '차트확인'만 · 8: 3분봉 ±0.5% 추가·새벽(0~6시) 조용
+const VERSION = 12; // 15: 급등락 텔레그램·ntfy는 디스코드 실패 때만 · 14: 5분봉 ±1%만 · 13: 폰 알람 텔레그램 · 12: 급등락은 WEBHOOK_SPIKE 채널로(없으면 WEBHOOK) · 11: 네이버 일봉이 막히면 야후 일봉으로 대신 · 10: 전 종목 계산 자료로 관심 종목 새로 걸림·빠짐·한 조건 모자람 알림(하루 한 번) · 9: 폰 알람 앱(ntfy) 연결 · 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록 · 4: 알림준비를 맨 위로 · 5: 비트코인·나스닥 급등락 알림(1분) · 6: 급등락 기준 5분봉 ±1% · 7: 알림 소리는 '차트확인'만 · 8: 3분봉 ±0.5% 추가·새벽(0~6시) 조용
 const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
 const SORTS = ['marketValue', 'quantTop', 'up', 'down', 'priceTop', 'searchTop'];
 const MKTS = ['KOSPI', 'KOSDAQ'];
@@ -513,13 +513,22 @@ function spikeSend_(text) {
   const lines = String(text).replace(/@everyone\s*/g, '').replace(/\*\*/g, '').split('\n').map((x) => x.trim()).filter(Boolean);
   const hit = lines.filter((x) => /급등|급락/.test(x) && /%/.test(x));
   const short = (hit.length ? hit : lines).join('\n');
-  const nOk = tgAlarm_(short) || ntfySend_(short); // v13: 폰 알람은 텔레그램 먼저(ntfy는 구글 공용 IP라 하루 한도가 남들과 같이 소진됨)
-  const u = PROPS().getProperty('WEBHOOK_SPIKE') || PROPS().getProperty('WEBHOOK'); if (!u) return nOk; // 급등락 전용 채널 우선
-  const post = (body) => UrlFetchApp.fetch(u, { method: 'post', contentType: 'application/json', muteHttpExceptions: true, payload: JSON.stringify(body) }).getResponseCode() < 300;
-  const ok = post({ content: '차트확인 @everyone', tts: true, allowed_mentions: { parse: ['everyone'] } });
-  Utilities.sleep(400);
-  post({ content: String(text).replace(/@everyone\s*/g, '').slice(0, 1990), tts: false, allowed_mentions: { parse: [] } });
-  return ok;
+  const u = PROPS().getProperty('WEBHOOK_SPIKE') || PROPS().getProperty('WEBHOOK'); // 급등락 전용 채널 우선
+  const post = (body) => { // 실패하면 1.5초 뒤 한 번 더
+    for (let i = 0; i < 2; i++) {
+      try { if (UrlFetchApp.fetch(u, { method: 'post', contentType: 'application/json', muteHttpExceptions: true, payload: JSON.stringify(body) }).getResponseCode() < 300) return true; } catch (e) {}
+      if (i === 0) Utilities.sleep(1500);
+    }
+    return false;
+  };
+  if (u && post({ content: '차트확인 @everyone', tts: true, allowed_mentions: { parse: ['everyone'] } })) {
+    Utilities.sleep(400);
+    post({ content: String(text).replace(/@everyone\s*/g, '').slice(0, 1990), tts: false, allowed_mentions: { parse: [] } });
+    return true;
+  }
+  // v15(사용자 지시): 디스코드로 못 보냈을 때만 폰 알람 — 텔레그램 먼저, 안 되면 ntfy
+  PROPS().setProperty('SPIKE_DC_FAIL', new Date().toISOString());
+  return tgAlarm_(short) || ntfySend_(short);
 }
 
 /** 편집기에서 실행해 보기: 로그에 삼성전자 일봉 수·지금 가격이 나오면 정상 */
