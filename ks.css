@@ -125,7 +125,7 @@ input[type=checkbox] { width: auto; }
 .scorehelp .shrow b { white-space: nowrap; }
 
 /* 📏 보통 이만큼 움직인다(range.js) */
-.rgcard { word-break: keep-all; } .rgsub { font-size: 13px; line-height: 1.5; }
+.rgcard { word-break: keep-all; } .rgsub { font-size: 13px; line-height: 1.5; } .rgnote { margin-top: 10px; }
 .rgrow { padding: 12px 0; border-bottom: 1px solid var(--line); }
 .rghead { font-size: 14px; } .rghead .muted { font-size: 13px; }
 .rgnum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin-top: 2px; font-size: 18px; font-variant-numeric: tabular-nums; }
