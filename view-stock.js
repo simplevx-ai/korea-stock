@@ -42,6 +42,8 @@ async function viewStock(code, tf) {
       <div class="legend"><span style="color:#E8A317">━ 5일</span><span style="color:#D64545">━ 20일</span><span style="color:#1F9D63">━ 60일</span><span style="color:#8E5CF0">━ 120일</span><span style="color:#888">┅ 볼린저</span><span style="color:#E8A317">▮ 매물대 최다</span></div>
       <div id="s_cvmsg" class="muted" style="font-size:12px"></div></div>
 
+    ${RG.html(RG.calc(cs, Date.now(), Q.status))}
+
     <div class="card scorecard ${G.cls}"><h2>🎯 진입 점수 <span class="muted" style="font-size:12px;font-weight:400">일봉 기준</span></h2>
       <div class="row" style="gap:14px;align-items:center">${scoreDot(adj, true)}<div><div style="font-size:22px;font-weight:800">${G.g}</div><div class="muted">${esc(G.note)}</div>
         <div style="font-size:13px;margin-top:2px">기술 ${T.score}점${F ? ` ${F.pts >= 0 ? '+' : '−'} 수급 ${Math.abs(F.pts)}점` : ''}</div></div></div>

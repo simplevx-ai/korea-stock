@@ -4,7 +4,7 @@
 
 - 앱: https://simplevx-ai.github.io/korea-stock/
 - 시세: 네이버 증권(비공식 주소) — 웹 앱에서 바로 부르면 막혀서 `relay/Code.gs`(구글 Apps Script 웹 앱)가 대신 받아 줌. 키 없음.
-- 시험: `node tests/backtest.test.mjs` · `node tests/lead.test.mjs` · 중계 만들기: `node relay/build.mjs`(relay/src.gs + signal.js + events.js → relay/Code.gs)
+- 시험: `node tests/backtest.test.mjs` · `node tests/lead.test.mjs` · `node tests/range.test.mjs` · 중계 만들기: `node relay/build.mjs`(relay/src.gs + signal.js + events.js → relay/Code.gs)
 - 공부용 계산 결과이며 매매 권유가 아닙니다. 자동 주문 기능은 없습니다.
 
 ## 📅 매일 전 종목 계산 (v1.3.0~)
@@ -17,6 +17,7 @@
 | 📊 스캐너 → ⚡ 지금 | 기존 순위 상위 스캔 + 조건 옆에 전 종목 기준 오늘 맞는 종목 수 |
 | 📰 시장·뉴스 | 시장 날씨 점수(지수 추세·분산일·상승 확인일·시장폭) · 시장폭 20일 표 · 업종 순위(구성 종목 RS 평균, 5일 전 대비) · 조건 성적표(새로 걸린 뒤 5·20·60일) |
 | 📈 분석 | 🏆 주도주 체크: RS 등급 · 미너비니 8가지 · CANSLIM 7가지 · 오늘 새로 걸린/빠진 조건 |
+| 📈 분석 → 📏 보통 이만큼 움직인다 (v1.4.0) | 최근 60거래일 흔들림으로 계산한 다음 날·5일·22일 뒤 종가 범위 + 지난 1년 채점(`range.js`). 방향은 말하지 않음 |
 | ⭐ 관심 | RS · 미너비니 n/8(한 조건만 모자라면 표시) · 새로 걸림/빠짐 |
 | 중계 v10 알림 | 새 자료가 올라오면 하루 한 번 관심 종목 소식을 디스코드로 |
 
