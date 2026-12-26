@@ -74,9 +74,9 @@ const MK = (() => {
       host.querySelectorAll('.secchip').forEach((x) => x.classList.toggle('sel', x === b));
       box.innerHTML = loading(`${b.dataset.name} 종목을 받는 중…`);
       try {
-        const d = await api('group', { kind, no, size: 30 }, 120e3);
+        const d = await api('group', { kind, no, size: 30 }, 120e3); if (!b.classList.contains('sel')) return; // 그사이 다른 업종을 누름
         box.innerHTML = `<div class="card" style="margin:8px 0 0;padding:10px"><b>${esc(b.dataset.name)}</b> <span class="muted" style="font-size:12px">등락률 순 · 누르면 분석</span>${d.items.slice(0, 15).map((x) => `<a class="row spread srow" href="#/c/${x.code}"><span>${esc(x.name)} <span class="muted" style="font-size:12px">${x.code}</span></span><span><b>${won(x.price)}</b> <span class="${updn(x.pct)}">${pct(x.pct)}</span></span></a>`).join('')}</div>`;
-      } catch (e) { box.innerHTML = errBox(e); }
+      } catch (e) { if (b.classList.contains('sel')) box.innerHTML = errBox(e); }
     }));
   }
   // 스캐너 위 한 줄 요약

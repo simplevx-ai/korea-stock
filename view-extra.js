@@ -18,10 +18,10 @@ async function relayPost(action, extra) {
   return d;
 }
 // 알림 규칙과 관심 종목(새 공시 확인용)을 스크립트로 보냄. 키가 없으면 폰에만 저장
-async function syncAlerts(silent) {
+async function syncAlerts(silent, strict) { // strict: 실패 이유를 부른 쪽에서 보여 줌
   if (!(await KV.get('alertKey', ''))) { if (!silent) toast('폰에만 저장했습니다 — 디스코드로 받으려면 도구에서 알림 연결'); return null; }
   try { const d = await relayPost('setAlerts', { rules: await getRules(), watch: await getWatch(), opts: await KV.get('alertOpts', { disc: true, warnOnly: false }) }); if (!silent) toast('알림 설정을 보냈습니다'); return d; }
-  catch (e) { if (!silent) toast('⚠️ ' + e.message); return null; }
+  catch (e) { if (strict) throw e; if (!silent) toast('⚠️ ' + e.message); return null; }
 }
 // 공시 제목 앞의 회사 이름 떼기: '(주)앤로보틱스 …', '코스모로보틱스 주식회사 …', '삼성전자(주) …'
 const stripCo = (t) => String(t || '').replace(/^(\(주\)\s*)?\S+?(\(주\)|\s+주식회사|\s+\(주\))?\s+/, '');
@@ -78,13 +78,13 @@ function bindDisc(host, code) {
     const box = b.closest('.card').querySelector('#d_body') || host.querySelector('#d_body');
     host.querySelectorAll('.drow').forEach((x) => x.classList.toggle('sel', x === b));
     box.innerHTML = loading('공시 원문을 받는 중…');
-    try { const d = await api('disclosureBody', { code, id: b.dataset.id }, 3600e3); box.innerHTML = `<div class="dbody">${esc(d.text || '내용 없음')}</div><a class="btn small" href="https://m.stock.naver.com/domestic/stock/${code}/disclosure" target="_blank" rel="noopener">네이버 공시에서 보기</a>`; box.scrollIntoView({ block: 'nearest' }); }
-    catch (e) { box.innerHTML = errBox(e); }
+    try { const d = await api('disclosureBody', { code, id: b.dataset.id }, 3600e3); if (!b.classList.contains('sel')) return; box.innerHTML = `<div class="dbody">${esc(d.text || '내용 없음')}</div><a class="btn small" href="https://m.stock.naver.com/domestic/stock/${code}/disclosure" target="_blank" rel="noopener">네이버 공시에서 보기</a>`; box.scrollIntoView({ block: 'nearest' }); }
+    catch (e) { if (b.classList.contains('sel')) box.innerHTML = errBox(e); }
   }));
 }
 
 async function drawAlertCard(code, name, P, price, live) {
-  const host = $('#s_alert'); if (!host) return;
+  const host = $('#s_alert'); if (!host || !live()) return; // 보내는 동안 다른 종목으로 갔으면 그리지 않음
   const rules = (await getRules()).filter((r) => r.code === code), keyOn = !!(await KV.get('alertKey', ''));
   const b1 = P.buys && P.buys[0] ? P.buys[0].p : KS.rnd(price * 0.95, -1), t1 = P.sells && P.sells[0] ? P.sells[0].p : KS.rnd(price * 1.05, 1);
   host.innerHTML = `<div class="card"><h2>🔔 알림 (디스코드)</h2>
@@ -100,6 +100,7 @@ async function drawAlertCard(code, name, P, price, live) {
     const t = b.dataset.add, v = t === 'above' ? +$('#a_up').value : t === 'below' ? +$('#a_dn').value : t === 'score' ? +$('#a_sc').value : 0;
     if ((t === 'above' || t === 'below' || t === 'score') && !(v > 0)) { toast('값을 넣어 주세요'); return; }
     const all = await getRules(); if (all.length >= 60) { toast('알림은 60개까지입니다'); return; }
+    b.disabled = true; b.textContent = '저장 중…'; // 보내는 동안(최대 30초) 또 눌러 두 번 등록되지 않게
     all.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), code, name, type: t, v, conds: t === 'cond' && $('#a_cd').value ? [$('#a_cd').value] : [], once: true });
     await KV.set('alertRules', all); await syncAlerts(); drawAlertCard(code, name, P, price, live);
   }));
@@ -127,12 +128,12 @@ async function renderAlertTools(host) {
   $('#al_disc').onclick = () => toggle('disc', 'al_disc'); $('#al_warn').onclick = () => toggle('warnOnly', 'al_warn');
   const showStatus = (d) => msg(`${d.webhook ? '✅ 디스코드 연결됨' : '❌ 웹후크 없음'} · ${d.trigger ? '✅ 10분 확인 켜짐' : '❌ 10분 확인 꺼짐(알림준비 실행 필요)'} · 스크립트 알림 ${d.rules.length}개 · 관심 ${d.watch.length}개${d.lastRun ? ' · 마지막 확인 ' + kTime(Date.parse(d.lastRun)) : ''}${d.lastErr ? `<br><span style="color:var(--red)">최근 오류: ${esc(d.lastErr)}</span>` : ''} · 업종 기록 ${d.sectorDays}일`);
   $('#al_save').onclick = async () => {
-    await KV.set('alertKey', $('#al_key').value.trim());
-    try { const h = $('#al_hook').value.trim(); if (h) { await relayPost('setWebhook', { url: h }); $('#al_hook').value = ''; } const d = await syncAlerts(true); if (d) showStatus(d); else msg('앱 키를 넣어 주세요'); }
+    msg('보내는 중… (최대 30초)'); await KV.set('alertKey', $('#al_key').value.trim());
+    try { const h = $('#al_hook').value.trim(); if (h) { await relayPost('setWebhook', { url: h }); $('#al_hook').value = ''; } const d = await syncAlerts(true, true); if (d) showStatus(d); else msg('앱 키를 넣어 주세요'); }
     catch (e) { msg(`<span style="color:var(--red)">❌ ${esc(e.message)}</span>`); }
   };
-  $('#al_test').onclick = async () => { try { const d = await relayPost('test'); msg(d.sent ? '✅ 보냈습니다. 디스코드를 확인하세요' : '❌ 웹후크가 없거나 보내지 못했습니다'); } catch (e) { msg(`<span style="color:var(--red)">❌ ${esc(e.message)}</span>`); } };
-  $('#al_stat').onclick = async () => { try { showStatus(await relayPost('status')); } catch (e) { msg(`<span style="color:var(--red)">❌ ${esc(e.message)}</span>`); } };
+  $('#al_test').onclick = async () => { msg('보내는 중… (최대 30초)'); try { const d = await relayPost('test'); msg(d.sent ? '✅ 보냈습니다. 디스코드를 확인하세요' : '❌ 웹후크가 없거나 보내지 못했습니다'); } catch (e) { msg(`<span style="color:var(--red)">❌ ${esc(e.message)}</span>`); } };
+  $('#al_stat').onclick = async () => { msg('확인 중… (최대 30초)'); try { showStatus(await relayPost('status')); } catch (e) { msg(`<span style="color:var(--red)">❌ ${esc(e.message)}</span>`); } };
   host.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => { await KV.set('alertRules', (await getRules()).filter((r) => r.id !== b.dataset.del)); await syncAlerts(true); renderAlertTools(host); }));
 }
 

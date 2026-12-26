@@ -78,8 +78,8 @@ async function viewStock(code, tf) {
     ${news && news.length ? `<div class="card"><h2>📰 종목 뉴스</h2>${newsList(news)}</div>` : ''}
     ${LEGAL}`;
 
-  $('#s_watch').onclick = async () => { const w = await getWatch(); await KV.set('watch', inWatch ? w.filter((x) => x.code !== code) : [...w, { code, name }]); toast(inWatch ? '관심에서 뺐습니다' : '관심에 추가했습니다'); syncAlerts(true); viewStock(code, tf); };
-  $('#s_budget').onchange = async (e) => { const v = Math.max(100000, Number(e.target.value) || 0); await KV.set('budget', v); viewStock(code, tf); };
+  $('#s_watch').onclick = async () => { const w = await getWatch(); await KV.set('watch', inWatch ? w.filter((x) => x.code !== code) : [...w, { code, name }]); toast(inWatch ? '관심에서 뺐습니다' : '관심에 추가했습니다'); syncAlerts(true); render(); }; // render: 못 받으면 '다시 시도' 단추까지 보여 줌
+  $('#s_budget').onchange = async (e) => { const v = Math.max(100000, Number(e.target.value) || 0); await KV.set('budget', v); render(); };
 
   stockExtras(code, name, P, price, live); // 호가·경고·공시·일정·알림(view-extra.js) — 늦게 와도 위 내용은 먼저 보임
   DAILY.stock($('#s_lead'), code).catch(() => {}); // RS·미너비니·CANSLIM(매일 계산)

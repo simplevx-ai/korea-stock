@@ -9,7 +9,7 @@
   if (window.__netWrapped) return;
   window.__netWrapped = true;
   const raw = window.fetch.bind(window);
-  const GET_MS = 12000, POST_MS = 30000, SLOW_MS = 6000;
+  const GET_MS = 12000, POST_MS = 30000, SLOW_MS = 6000, BODY_MS = 60000;
   let pending = 0, slowTimer = null;
   const bar = () => {
     let b = document.getElementById('netSlow');
@@ -17,7 +17,7 @@
       b = document.createElement('div'); b.id = 'netSlow'; b.setAttribute('role', 'status');
       b.style.cssText = 'position:fixed;left:12px;right:12px;bottom:calc(122px + env(safe-area-inset-bottom));z-index:9;display:none;align-items:center;justify-content:space-between;gap:8px;background:#FFF4D6;color:#5A3D00;border:1px solid #E8A317;border-radius:10px;padding:8px 10px;font-size:13px;box-shadow:0 2px 8px rgba(0,0,0,.18)';
       b.innerHTML = '<span>🐢 연결이 느립니다 — 시세 응답을 기다리는 중</span><button type="button" style="border:1px solid #C98A00;background:#FFC83D;color:#1A1300;border-radius:8px;padding:5px 10px;font-weight:700">다시 시도</button>';
-      b.querySelector('button').onclick = () => { b.style.display = 'none'; window.dispatchEvent(new HashChangeEvent('hashchange')); };
+      b.querySelector('button').onclick = () => { b.style.display = 'none'; if (window.netRetry) window.netRetry(); else window.dispatchEvent(new HashChangeEvent('hashchange')); }; // netRetry: 스캔·백테스트처럼 누른 일을 다시 하는 함수
       document.body.appendChild(b);
     }
     return b;
@@ -26,10 +26,10 @@
   const begin = () => { pending++; if (!slowTimer) slowTimer = setTimeout(() => { slowTimer = null; if (pending > 0) show(true); }, SLOW_MS); };
   const end = () => { pending = Math.max(0, pending - 1); if (!pending) { clearTimeout(slowTimer); slowTimer = null; show(false); } };
   const once = async (input, init, ms) => {
-    const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
+    const ac = new AbortController(); let t = setTimeout(() => ac.abort(), ms);
     if (init && init.signal) init.signal.addEventListener('abort', () => ac.abort());
-    try { return await raw(input, { ...(init || {}), signal: ac.signal }); }
-    finally { clearTimeout(t); }
+    try { const r = await raw(input, { ...(init || {}), signal: ac.signal }); clearTimeout(t); t = setTimeout(() => ac.abort(), BODY_MS); return r; } // 내려받다가 멈춘 것도 끊음
+    catch (e) { clearTimeout(t); throw e; }
   };
   window.fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input && input.url;
@@ -42,7 +42,7 @@
       try {
         const ms = /script\.google(usercontent)?\.com/.test(url) ? 40000 : GET_MS; // 구글 스크립트는 처음 응답이 10~20초 걸릴 수 있음
         const r = await once(input, init, ms);
-        if (r.status === 429 || r.status >= 500) { await new Promise((ok) => setTimeout(ok, 800)); return await once(input, init, GET_MS); }
+        if (r.status === 429 || r.status >= 500) { await new Promise((ok) => setTimeout(ok, 800)); return await once(input, init, ms); }
         return r;
       } catch (e) {
         if (init && init.signal && init.signal.aborted) throw e; // 앱이 직접 취소한 요청은 다시 하지 않음

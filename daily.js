@@ -12,12 +12,12 @@ const DAILY = (() => {
 
   /* ── 받기: 실패하면 마지막으로 받은 자료 ── */
   async function get() {
-    if (mem && Date.now() - mem.at < 10 * 60e3) return mem.d;
+    if (mem && Date.now() - mem.at < (mem.d._stale ? 30e3 : 10 * 60e3)) return mem.d; // 못 받아서 옛 자료를 쓰는 중이면 30초 뒤 다시 받아 봄
     let d = null, stale = null;
     try {
       const r = await fetch('data/daily.json?t=' + Math.floor(Date.now() / 300e3), { cache: 'no-cache' });
       if (!r.ok) throw new Error('응답 ' + r.status);
-      d = await r.json(); KV.set('daily', d);
+      d = await r.json().catch(() => { throw new Error('자료를 끝까지 받지 못했어요'); }); prep(d); KV.set('daily', d); // 쓸 수 있는 자료만 저장
     } catch (e) { d = await KV.get('daily', null); if (!d) throw new Error('전 종목 계산 자료를 못 받았습니다(' + e.message + ')'); stale = e.message; }
     prep(d); d._stale = stale; mem = { at: Date.now(), d };
     return d;
@@ -35,12 +35,16 @@ const DAILY = (() => {
   const isOut = (r, j) => !bit(r.p, j) && bit(r.y, j);
   const nb = (b) => { let n = 0; while (b) { n += b & 1; b >>>= 1; } return n; };
   const dateK = (s) => { if (!s) return '-'; const t = Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8)); return `${+s.slice(4, 6)}/${+s.slice(6, 8)}(${'일월화수목금토'[new Date(t).getUTCDay()]})`; };
-  // 지금(한국 시간) 기준으로 자료가 있어야 할 거래일: 평일 18시 뒤면 오늘, 아니면 그 전 평일(공휴일은 모름)
+  // 증시 휴장일 — 날짜가 고정된 것만(설·추석·부처님오신날·선거일은 모름 → 화면 글에 '휴장일이면 정상'을 같이 적음). SUB = 주말과 겹치면 다음 월요일에 쉬는 날
+  const OFF = '0101 0301 0501 0505 0606 0717 0815 1003 1009 1225 1231'.split(' '), SUB = '0301 0505 0815 1003 1009 1225'.split(' ');
+  const md = (t) => new Date(t).toISOString().slice(5, 10).replace('-', '');
+  const closed = (t) => { const w = new Date(t).getUTCDay(); return w % 6 === 0 || OFF.includes(md(t)) || (w === 1 && (SUB.includes(md(t - 86400e3)) || SUB.includes(md(t - 2 * 86400e3)))); };
+  // 지금(한국 시간) 기준으로 자료가 있어야 할 거래일: 거래일 18시 뒤면 오늘, 아니면 그 전 거래일
   function expected() {
     const n = new Date(Date.now() + 9 * 3600e3);
     let t = Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate());
     if (n.getUTCHours() < 18) t -= 86400e3;
-    while ([0, 6].includes(new Date(t).getUTCDay())) t -= 86400e3;
+    while (closed(t)) t -= 86400e3;
     return new Date(t).toISOString().slice(0, 10).replace(/-/g, '');
   }
   const isLate = (d) => d.asOf < expected();
@@ -64,12 +68,12 @@ const DAILY = (() => {
     return out;
   }
   // 지금(순위 상위) 스캐너의 조건 칩 옆에 숫자 붙이기
-  async function fillChipCounts(host, mkt) {
+  async function fillChipCounts(host, mkt, live) {
     try {
-      const d = await get(), n = counts(d, mkt);
+      const d = await get(), n = counts(d, mkt); if (!live()) return; // 그사이 코스피↔코스닥을 바꿨으면 옛 숫자를 붙이지 않음
       host.querySelectorAll('[data-cond]').forEach((b) => { if (n[b.dataset.cond] != null && !b.querySelector('.ccnt')) b.insertAdjacentHTML('beforeend', `<span class="ccnt">${n[b.dataset.cond]}</span>`); });
       const note = host.querySelector('#sc_cntnote');
-      if (note) note.innerHTML = `조건 옆 숫자 = ${dateK(d.asOf)} 장 마감 기준 ${mkt === 'KOSPI' ? '코스피' : '코스닥'} 전 종목 중 맞는 종목 수${isLate(d) ? ' <span style="color:#B26B00">(자료 늦음)</span>' : ''}`;
+      if (note) note.innerHTML = `조건 옆 숫자 = ${dateK(d.asOf)} 장 마감 기준 ${mkt === 'KOSPI' ? '코스피' : '코스닥'} 전 종목 중 맞는 종목 수${isLate(d) ? ' <span style="color:#B26B00">(다음 자료가 아직 없음 · 휴장일이면 정상)</span>' : ''}`;
     } catch { /* 숫자 없이도 스캐너는 그대로 */ }
   }
 
@@ -127,7 +131,7 @@ const DAILY = (() => {
 
   /* ═════════ 시장·뉴스: 시장 날씨(#5)·시장폭(#6)·업종 순위(#7)·조건 성적표(#8) ═════════ */
   async function market(host) {
-    let d; try { d = await get(); } catch (e) { host.innerHTML = errBox(e); return; }
+    let d; try { d = await get(); } catch (e) { host.innerHTML = errBox(e, true); return; }
     host.innerHTML = badge(d) + weatherHtml(d) + breadthHtml(d) + sectorHtml(d) + scoreboardHtml(d);
     host.querySelectorAll('[data-sec]').forEach((b) => (b.onclick = () => {
       const box = host.querySelector(`#secm_${b.dataset.sec}`); if (!box) return;

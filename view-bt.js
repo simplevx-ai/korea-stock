@@ -44,7 +44,7 @@ async function viewBt(code) {
   const descOf = () => { const s = $('#b_strat').value; $('#b_desc').textContent = s === 'ALL' ? '모든 전략을 같은 설정으로 시험해 비교하고 순위를 매깁니다.' : STRATS.LIST[s].desc; };
   $('#b_strat').onchange = descOf; descOf();
   view().querySelectorAll('[data-y]').forEach((b) => (b.onclick = () => { view().querySelectorAll('[data-y]').forEach((x) => x.classList.toggle('on', x === b)); O.years = +b.dataset.y; }));
-  const nameIt = async () => { const c = $('#b_code').value.trim(); if (!/^\d{6}$/.test(c)) return; try { const q = await api('quote', { codes: c }, 60e3); $('#b_name').textContent = q.items[0] ? `${q.items[0].name} · 지금 ${won(q.items[0].price)}원` : ''; } catch { /* 이름 없이 */ } };
+  const nameIt = async () => { const c = $('#b_code').value.trim(); if (!/^\d{6}$/.test(c)) return; try { const q = await api('quote', { codes: c }, 60e3); if ($('#b_code').value.trim() === c) $('#b_name').textContent = q.items[0] ? `${q.items[0].name} · 지금 ${won(q.items[0].price)}원` : ''; } catch { /* 이름 없이 */ } };
   $('#b_find').onclick = async () => {
     const q = $('#b_code').value.trim(); if (!q || /^\d{6}$/.test(q)) { nameIt(); return; }
     const box = $('#b_res'); box.innerHTML = loading('찾는 중…');
@@ -62,8 +62,11 @@ async function viewBt(code) {
   };
 }
 
+let btGen = 0;
 async function runBt(code, O, live) {
-  const out = $('#b_out'); out.innerHTML = loading('일봉을 받아 시험하는 중…');
+  const out = $('#b_out'), g = ++btGen, on = live; out.innerHTML = loading('일봉을 받아 시험하는 중…');
+  live = () => on() && g === btGen; // 다시 누르면 앞 시험의 늦은 결과·실패는 버림
+  const retry = window.netRetry = () => (on() ? runBt(code, O, on) : render());
   try {
     const all = await daily(code, O.years);
     // 지표 준비용으로 앞쪽 봉을 더 받았으므로, 시험은 '최근 N년' 시작 직전 60봉부터
@@ -82,6 +85,7 @@ async function runBt(code, O, live) {
     if (!live()) return;
     drawBt(out, code, cs, res, hold, O);
   } catch (e) { if (live()) out.innerHTML = errBox(e); }
+  finally { if (window.netRetry === retry) window.netRetry = null; }
 }
 
 // 순위 점수: 수익 ÷ 최대 낙폭(위험 대비 수익) × 표본 신뢰(거래 수) + 시험 구간 성과·손익비 가산
