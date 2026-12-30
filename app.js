@@ -1,11 +1,12 @@
 /* 한국 주식 스캐너 — 코스피·코스닥 전용 (공부용, 자동 주문 없음)
  * 화면: 📊 스캐너 · ⭐ 관심 · 📈 분석(view-stock.js) · 📰 시장·뉴스 · 🧪 백테스트(view-bt.js) · 🧮 도구
  * 시세: 네이버 증권(비공식) — 웹 앱에서 바로 부르면 막혀서(CORS) 내 구글 Apps Script 중계(relay/Code.gs)를 거친다. 키 없음.
+ * 정규장 값: 네이버 일봉에 섞인 저녁장(16~20시) 값은 받자마자 걷어 낸다(REGD + reg.js, 자료 data/reg-연월.json)
  * 계산: signal.js(지표·점수·분할 계획·조건검색) · zones.js(검토 구간) · levels.js(매물대) · strategies.js·backtest.js(백테스트)
  */
 'use strict';
 
-const APP_VERSION = '1.4.2';
+const APP_VERSION = '1.5.0';
 const DEFAULT_RELAY = 'https://script.google.com/macros/s/AKfycbxrf7qnRQg1GLyMW9zk_jSWHM_3GIXLOBvT3NaUZT6Tk8cNqQmxBeSZzbP1kBj2vjKd/exec'; // 배포한 중계 주소(키 없음, 공개돼도 정해 둔 네이버 시세만 돌려줌)
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
@@ -69,8 +70,58 @@ const toCs = (a) => (Array.isArray(a) ? a : []).map((k) => ({ t: k[0], o: k[1], 
 async function daily(code, years) {
   const from = years ? ymd(new Date(Date.now() - (years * 365 + 200) * 86400e3)) : '';
   const d = await api('candles', { code, tf: 'day', ...(from ? { from } : {}) }, 5 * 60e3);
-  return toCs(d.cs);
+  const r = (await REGD.fix({ [code]: toCs(d.cs) }))[code];
+  r.cs.reg = { un: r.un, drop: r.drop }; // 못 맞춘 날(화면 안내용)
+  return r.cs;
 }
+
+/* ───────── 정규장 값으로 맞추기(reg.js) — 받은 일봉에서 저녁장(16~20시) 값을 걷어 낸다 ───────── */
+const REGD = (() => {
+  const mem = new Map(); let wait = 0;
+  // data/reg-연월.json: 매일 계산이 올려 둔 정규장 값. 아직 없는 달(달이 막 바뀜)은 null, 못 받으면 { err }
+  function file(m, now) {
+    const hit = mem.get(m), old = hit && m < REG.ymd(hit.at - 40 * 86400e3).slice(0, 6); // 다 끝난 지난달 파일은 바뀌지 않으므로 앱을 닫을 때까지 다시 안 받음
+    if (hit && (old || now - hit.at < 10 * 60e3)) return hit.p;
+    const p = fetch(`data/reg-${m}.json`, { cache: 'no-cache' }).then((r) => { if (r.status === 404) return null; if (!r.ok) throw new Error('응답 ' + r.status); return r.json(); })
+      .catch((e) => { mem.delete(m); return { err: e.message || '연결 안 됨' }; });
+    mem.set(m, { at: now, p }); return p;
+  }
+  /* {코드: 봉} → {코드: {cs: 맞춘 봉, un: 정규장 값을 모르는 날들, drop: 몰라서 뺀 마지막 날}} */
+  async function fix(map) {
+    const now = Date.now(), codes = Object.keys(map), out = {}; if (!codes.length) return out;
+    const eve = (cs) => cs.filter((b) => REG.mixed(b.t, now)).map((b) => REG.ymd(b.t));
+    const first = Math.min(...codes.map((c) => (map[c].length ? map[c][0].t : now)));
+    const files = await Promise.all(REG.months(first, now).map((m) => file(m, now))), none = !files.some((f) => f && f.s), tok = REG.book(files);
+    const week = REG.ymd(now - 7 * 86400e3), ask = []; let from = '99999999';
+    for (const c of codes) {
+      const t = tok(c);
+      if (!t) { out[c] = { cs: map[c], un: none ? eve(map[c]) : [], drop: '' }; continue; } // 파일에 없는 종목 = ETF·ETN·지수(저녁장 없음)
+      const r = out[c] = REG.fix(map[c], t, null, now), q = (r.drop ? [r.drop] : r.un).filter((d) => d >= week);
+      if (q.length) { ask.push(c); if (q[0] < from) from = q[0]; }
+    }
+    // 최근 며칠이 아직 파일에 없으면(그날 저녁, 밤 계산이 늦은 날) 중계에 그날 정규장 값을 물어본다(중계 v16부터)
+    if (ask.length && now > wait) {
+      try {
+        const e = (await api('reg', { codes: ask.join(','), from }, 10 * 60e3)).data; ask.forEach((c) => { if (e[c]) out[c] = REG.fix(map[c], tok(c), e[c], now); });
+        if (ask.some((c) => out[c].drop || out[c].un.some((d) => d >= week))) for (const k of [...memo.keys()]) if (k.startsWith('a=reg&')) memo.delete(k); // 아직 못 맞춘 종목이 있으면 그 답은 기억하지 않음(다시 열면 새로 물음)
+      }
+      catch { wait = now + 10 * 60e3; } // 옛 중계는 이 요청을 모른다 → 10분 동안 다시 묻지 않음
+    }
+    return out;
+  }
+  // 못 맞춘 날이 있을 때만 보이는 안내(여러 종목이면 하나로)
+  function note(list) {
+    const k = (d) => `${+d.slice(4, 6)}/${+d.slice(6)}`, L = list.filter(Boolean), dr = L.filter((r) => r.drop), un = L.filter((r) => r.un.length);
+    const a = []; if (dr.length) a.push(`${k(dr[0].drop)} 정규장 종가를 아직 못 받아${dr.length < L.length ? ` ${dr.length}종목은` : ''} 그 전 거래일까지로 계산했습니다(보통 밤에 올라옵니다)`);
+    if (un.length) { const n = Math.max(...un.map((r) => r.un.length)); a.push(`정규장 값을 모르는 날이 ${n}일 있어${un.length < L.length ? ` ${un.length}종목은` : ''} 그날은 저녁장(16~20시) 값이 섞여 있습니다`); }
+    return a.join(' · ');
+  }
+  return { fix, note };
+})();
+// 정규장이 열려 있나 — 네이버의 OPEN은 저녁장(16~20시)에도 나오므로 시각도 본다
+const inSession = (status) => status === 'OPEN' && !REG.phase(Date.now()).done;
+
+const barsOf = (data) => Object.fromEntries(Object.entries(data || {}).filter(([, a]) => Array.isArray(a)).map(([c, a]) => [c, toCs(a)])); // 묶음 답 → {코드: 봉}
 
 /* ───────── 라우터 ───────── */
 const routes = [
@@ -169,13 +220,14 @@ async function runScan(S, live) {
     if (!live()) return;
     out.innerHTML = loading(`${items.length}종목 일봉을 받아 계산하는 중… (처음엔 20~30초)`);
     const d = await api('multi', { codes: items.map((x) => x.code).join(','), days: 330 }, 10 * 60e3);
+    const R = await REGD.fix(barsOf(d.data));
     const rows = items.map((x) => {
-      const cs = toCs(d.data[x.code]);
-      if (!Array.isArray(d.data[x.code]) || cs.length < 130) return { ...x, err: '일봉 부족' };
+      const cs = R[x.code] ? R[x.code].cs : [];
+      if (cs.length < 130) return { ...x, err: '일봉 부족' };
       const I = KS.ind(cs), i = cs.length - 1, s = KS.techScore(cs, I, i);
       return { ...x, score: s.score, parts: s.parts, conds: KS.matches(cs, I), sell: KS.sellScore(cs, I).score, rsi: I.rsi[i], vr: I.v20[i] ? cs[i].v / I.v20[i] : null };
     });
-    lastScan = { key, at: Date.now(), rows, dropped, status: r.status };
+    lastScan = { key, at: Date.now(), rows, dropped, open: inSession(r.status), note: REGD.note(Object.values(R)) };
     if (live()) drawScan(S);
   } catch (e) { if (live()) out.innerHTML = errBox(e); }
   finally { if (window.netRetry === retry) window.netRetry = null; } // 다른 화면이 넣은 것은 지우지 않음
@@ -186,7 +238,7 @@ function drawScan(S) {
   if (S.conds.length) rows = rows.filter((x) => (S.mode === 'and' ? S.conds.every((c) => x.conds.includes(c)) : S.conds.some((c) => x.conds.includes(c))));
   rows.sort((a, b) => b.score - a.score);
   const D = lastScan.dropped;
-  out.innerHTML = `${SCORE_HELP}<div class="muted" style="font-size:12px;margin:0 2px 6px">${kTime(lastScan.at)} 계산 · ${lastScan.status === 'CLOSE' ? '장 마감 기준' : '장중(마지막 봉은 진행 중)'} · ${rows.length}종목 표시${D.etf ? ` · ETF ${D.etf}개 뺌` : ''}${D.val ? ` · 거래대금 작은 ${D.val}개 뺌` : ''}</div>
+  out.innerHTML = `${SCORE_HELP}<div class="muted" style="font-size:12px;margin:0 2px 6px">${kTime(lastScan.at)} 계산 · ${lastScan.open ? '장중(마지막 봉은 진행 중)' : '정규장 종가 기준'} · ${rows.length}종목 표시${D.etf ? ` · ETF ${D.etf}개 뺌` : ''}${D.val ? ` · 거래대금 작은 ${D.val}개 뺌` : ''}${lastScan.note ? `<br>⚠️ ${esc(lastScan.note)}` : ''}</div>
     ${rows.map((x) => `<a class="item scrowk" href="#/c/${x.code}">
       <div class="row spread"><div class="row" style="gap:10px;min-width:0">${scoreCell(x.score)}<div style="min-width:0"><div class="t ellip">${esc(x.name)} <span class="muted" style="font-size:12px">${x.code}</span></div>
         <div class="muted" style="font-size:12px">거래대금 ${esc(x.valText || '-')}${x.vr ? ` · 거래량 ${x.vr.toFixed(1)}배` : ''}${x.rsi != null ? ` · RSI ${x.rsi.toFixed(0)}` : ''}</div></div></div>
@@ -222,9 +274,10 @@ async function viewWatch() {
   try {
     const [q, m] = await Promise.all([api('quote', { codes: W.map((x) => x.code).join(',') }, 20e3), api('multi', { codes: W.map((x) => x.code).join(','), days: 330 }, 10 * 60e3)]);
     if (!live()) return;
+    const R = await REGD.fix(barsOf(m.data)), note = REGD.note(Object.values(R)); if (!live()) return;
     const qs = new Map(q.items.map((x) => [x.code, x]));
-    $('#w_list').innerHTML = W.map((w) => {
-      const x = qs.get(w.code) || {}, cs = toCs(m.data[w.code]);
+    $('#w_list').innerHTML = (note ? `<div class="muted" style="font-size:12px;margin:0 2px 6px">⚠️ ${esc(note)}</div>` : '') + W.map((w) => {
+      const x = qs.get(w.code) || {}, cs = R[w.code] ? R[w.code].cs : [];
       let sc = null, cond = [], sell = null;
       if (cs.length >= 130) { const I = KS.ind(cs); sc = KS.techScore(cs, I, cs.length - 1).score; cond = KS.matches(cs, I); sell = KS.sellScore(cs, I).score; }
       return `<div class="item"><div class="row spread"><a class="row" style="gap:10px;min-width:0;color:inherit;text-decoration:none" href="#/c/${w.code}">${scoreCell(sc)}<div style="min-width:0"><div class="t ellip">${esc(x.name || w.name)}</div><div class="muted" style="font-size:12px">${w.code}${x.valText ? ' · 거래대금 ' + esc(x.valText) : ''}${sell != null && sell >= 50 ? ' · <b style="color:var(--red)">정리 점검 ' + sell + '</b>' : ''}</div></div></a>
@@ -286,7 +339,7 @@ async function viewTools(code, calcOnly) {
         <li>나온 주소(…/exec)를 위 칸에 붙여 넣고 저장 → 연결 확인</li></ol>
         <button class="btn" id="t_code" type="button">📋 중계 코드 복사</button></details></div>
     <div class="card"><h2>📚 시세·데이터 출처 검토</h2><div class="md">${API_REVIEW}</div></div>
-    <div class="card"><h2>ℹ️ 앱 정보</h2><div class="muted" style="font-size:13px;line-height:1.6">한국 주식 스캐너 v${APP_VERSION} · 백테스트 전략 ${esc(STRATS.VERSION)}<br>시세는 네이버 증권(비공식 주소)을 내 구글 스크립트가 대신 받아 옵니다. 네이버가 주소를 바꾸면 멈출 수 있습니다.<br>📅 전 종목 계산(RS·미너비니·CANSLIM·시장 날씨·업종 순위·성적표)은 평일 장 마감 뒤 깃허브가 자동으로 만들어 올립니다(한국 16:20·18:30).<br>매도 세금(2026년): 코스피 0.20%(거래세 0.05%+농특세 0.15%) · 코스닥 0.20%. 수수료는 증권사마다 다름(기본 0.015%로 계산).<br>점수·가격대·계획은 정해 둔 규칙의 계산 결과이며 매매 권유가 아닙니다. 자동 주문 기능은 없습니다.</div>
+    <div class="card"><h2>ℹ️ 앱 정보</h2><div class="muted" style="font-size:13px;line-height:1.6">한국 주식 스캐너 v${APP_VERSION} · 백테스트 전략 ${esc(STRATS.VERSION)}<br>시세는 네이버 증권(비공식 주소)을 내 구글 스크립트가 대신 받아 옵니다. 네이버가 주소를 바꾸면 멈출 수 있습니다.<br>🕞 점수·차트·백테스트의 일봉은 <b>정규장(15:30 종가) 값</b>입니다. 2026년 9월 14일부터 네이버 일봉에 섞이는 저녁장(16~20시) 값은 걷어 냅니다. 화면 위의 큰 가격은 저녁장까지 포함한 지금 가격입니다.<br>📅 전 종목 계산(RS·미너비니·CANSLIM·시장 날씨·업종 순위·성적표)은 평일마다 깃허브가 자동으로 만들어 올립니다(보통 그날 밤~다음 날 새벽).<br>매도 세금(2026년): 코스피 0.20%(거래세 0.05%+농특세 0.15%) · 코스닥 0.20%. 수수료는 증권사마다 다름(기본 0.015%로 계산).<br>점수·가격대·계획은 정해 둔 규칙의 계산 결과이며 매매 권유가 아닙니다. 자동 주문 기능은 없습니다.</div>
       ${updButton(APP_VERSION)}</div>`}`;
   renderCalc($('#calcBody'), code);
   if ($('#t_alert')) renderAlertTools($('#t_alert'));
@@ -302,11 +355,11 @@ async function viewTools(code, calcOnly) {
 }
 
 const API_REVIEW = `
-<p class="muted" style="font-size:12px">2026-11-30 검토 — 무료만 채택, 유료·계좌 필요·윈도우 전용은 뺌. 직접 접속 시험 결과 기준.</p>
+<p class="muted" style="font-size:12px">2026-12-31 검토 — 무료만 채택, 유료·계좌 필요·윈도우 전용은 뺌. 직접 접속 시험 결과 기준.</p>
 <h4>✅ 지금 쓰는 것 (키 없음)</h4><ul>
 <li><b>네이버 증권</b>(비공식) — 순위·지금 가격·일/주/월봉·분봉·수급·재무·뉴스·공시 전부. 앱·중계·매일 계산의 기본 출처.</li>
-<li><b>야후 파이낸스</b>(비공식, 005930.KS / .KQ) — 네이버가 막히면 일봉을 대신 받는 <b>예비 출처</b>(매일 계산·중계 v11). 시총 상위 60종목 종가 교차 점검에도 씀.</li>
-<li><b>FinanceDataReader 공개 캐시</b>(깃허브) — 전 종목 종가 <b>교차 점검에만</b> 씀(라이선스 없음이라 다시 배포 안 함).</li></ul>
+<li><b>야후 파이낸스</b>(비공식, 005930.KS / .KQ) — 네이버가 막히면 일봉을 대신 받는 <b>예비 출처</b>(매일 계산·중계 v11).</li>
+<li><b>다음 증권</b>(비공식) — 정규장 값만 들어 있어, 네이버 10분봉으로 만든 정규장 값이 맞는지 매일 <b>전 종목 점검</b>하고 빈칸을 채우는 데 씀.</li></ul>
 <h4>🔑 무료 키만 넣으면 자동으로 켜짐 (깃허브 저장소 Secrets)</h4><ul>
 <li><b>OpenDART</b>(DART_API_KEY) — 개인은 가입 즉시 키, 하루 2만 회. 켜지면 CANSLIM 실적(EPS)을 네이버 대신 <b>공식 재무제표</b>로.</li>
 <li><b>KRX Open API</b>(KRX_API_KEY) — 회원가입 후 API별 승인. 켜지면 그날 공식 종가로 교차 점검.</li>
@@ -317,6 +370,7 @@ const API_REVIEW = `
 <li><b>LS증권 Open API</b> — 계좌 필요, 8080 포트.</li>
 <li><b>pykrx</b> — 2025-12-27부터 KRX 로그인 필수(아이디·비밀번호, 3개월마다 비밀번호 변경) → 자동화가 자주 끊김. 전 종목 투자자별 순매수가 꼭 필요할 때만.</li></ul>
 <h4>❌ 제외</h4><ul>
+<li><b>FinanceDataReader 공개 캐시</b>(깃허브) — 장이 끝나기 전이나 저녁장 중간에 올라온 날이 있어(2026-09-14~11-30 중 23일) 종가 점검에 쓸 수 없음.</li>
 <li><b>네이버 검색 API</b> — 2026-07-31부터 새 앱 등록 막힘, 2027-06-30 종료, 새 HUB는 "한시 무료" 후 유료 예정. 종목 뉴스는 지금 네이버 증권으로 이미 받음.</li>
 <li><b>키움 OpenAPI+</b>·<b>대신 CYBOS Plus</b> — 윈도우 32비트·HTS 로그인 필요, 웹 앱에서 못 씀.</li>
 <li><b>mojito</b> — 2024년 이후 관리 끊김. <b>FinanceDataReader 라이브러리</b> — 한국 일봉은 결국 네이버, 목록 기능 버그 많음.</li></ul>

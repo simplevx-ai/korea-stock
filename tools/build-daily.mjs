@@ -1,6 +1,7 @@
 // 매일 전 종목 계산 — 평일 장 마감 뒤 GitHub Actions(.github/workflows/daily.yml)가 실행해 data/daily.json을 만든다.
 // 직접 실행: node tools/build-daily.mjs   (FORCE=1 이면 같은 날짜여도 다시 만듦)
 // 시세: 네이버 증권(비공식, 키 없음). 코스피·코스닥 보통주(ETF·ETN·우선주·스팩·리츠·거래정지 제외).
+// 네이버 일봉에는 저녁장(16~20시) 값이 섞여 있어, 10분봉으로 만든 정규장(15:30 종가) 값으로 맞춘 뒤 계산한다(reg.js, 3-1). 맞춘 값은 달마다 data/reg-연월.json 에 쌓아 앱도 같이 쓴다.
 // 만드는 것: RS 등급 · 미너비니 · CANSLIM · 조건별 종목 수 · 어제 대비 새로 걸림/빠짐 · 시장폭 · 시장 날씨 · 업종 순위 · 조건 성적표
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -8,8 +9,8 @@ import zlib from 'node:zlib';
 
 const root = new URL('..', import.meta.url);
 const ctx = vm.createContext({ console, Math, Number, Array, Object, Set, Map, JSON, Infinity, NaN, isFinite, String, Date });
-for (const f of ['signal.js', 'lead.js']) vm.runInContext(fs.readFileSync(new URL(f, root), 'utf8').replace(/^const (KS|LEAD) =/m, 'globalThis.$1 ='), ctx, { filename: f });
-const { KS, LEAD } = ctx;
+for (const f of ['signal.js', 'lead.js', 'reg.js']) vm.runInContext(fs.readFileSync(new URL(f, root), 'utf8').replace(/^const (KS|LEAD|REG) =/m, 'globalThis.$1 ='), ctx, { filename: f });
+const { KS, LEAD, REG } = ctx;
 
 const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
 const HDR = { 'User-Agent': UA, Referer: 'https://m.stock.naver.com/' };
@@ -38,6 +39,8 @@ async function pool(items, n, fn) {
   await Promise.all(Array.from({ length: n }, async () => { while (i < items.length) { const k = i++; try { out[k] = await fn(items[k], k); } catch (e) { out[k] = { error: e.message }; } } }));
   return out;
 }
+// 출처 하나가 통째로 막힌 날에는 빨리 포기한다: 처음 30번이 모두 실패하면 나머지는 묻지 않음
+function brk(fn) { let good = 0, bad = 0; return async (...a) => { if (!good && bad >= 30) throw new Error('이 출처는 지금 막힘'); try { const r = await fn(...a); good++; return r; } catch (e) { bad++; throw e; } }; }
 const candles = (a) => (Array.isArray(a) ? a : []).map((k) => ({ t: dt(k.localDate), o: k.openPrice, h: k.highPrice, l: k.lowPrice, c: k.closePrice, v: k.accumulatedTradingVolume })).filter((k) => k.o > 0 && k.c > 0 && k.h > 0 && k.l > 0);
 const SRC = { yahoo: 0, yahooIdx: 0 };
 
@@ -92,27 +95,34 @@ async function dartEps(corp, tries, quarter) {
   return null;
 }
 
-/* 공식 종가 교차 점검용(키 필요 — 공공데이터포털 DATA_GO_KR_KEY, KRX Open API KRX_API_KEY) + FDR 공개 캐시(키 없음) */
+/* 다음 증권 일별 시세(비공식, 키 없음) — 정규장 값만 들어 있어 빈칸 채우기와 점검에 쓴다. {날짜: [시, 고, 저, 종, 거래량]}
+ * (2026-12-31 확인: 네이버 10분봉으로 만든 값과 6거래일 15,935개 중 15,931개 같음 — 나머지는 수정주가 반올림) */
+const daum = brk(async (code, n) => {
+  const j = await getJson(`https://finance.daum.net/api/quote/A${code}/days?symbolCode=A${code}&page=1&perPage=${n}&pagination=true`, 2, { 'User-Agent': UA, Referer: `https://finance.daum.net/quotes/A${code}` });
+  return Object.fromEntries((j.data || []).map((x) => [String(x.date).slice(0, 10).replace(/-/g, ''), [x.openingPrice, x.highPrice, x.lowPrice, x.tradePrice, x.accTradeVolume]]));
+});
+
+/* 공식 종가 교차 점검용(키 필요 — 공공데이터포털 DATA_GO_KR_KEY, KRX Open API KRX_API_KEY) */
 const DGK = process.env.DATA_GO_KR_KEY || '', KRXK = process.env.KRX_API_KEY || '';
 
 /* 1) 종목 목록 */
 const MKTS = ['KOSPI', 'KOSDAQ'];
-const list = [];
+const list = [], extra = []; // extra: 계산 목록엔 없지만 앱에서 열 수 있는 주식(우선주·스팩·리츠·거래정지) — 정규장 값만 만든다
 let marketStatus = '';
 for (const [m, mk] of MKTS.entries()) {
   for (let page = 1; page <= 40; page++) {
     const j = await getJson(`https://m.stock.naver.com/api/stocks/marketValue/${mk}?page=${page}&pageSize=100`);
     marketStatus = marketStatus || j.marketStatus || '';
     for (const s of j.stocks || []) {
-      if (s.stockEndType !== 'stock' || !/^[0-9A-Z]{5}0$/.test(s.itemCode)) continue;      // 보통주만(우선주는 끝자리가 0이 아님)
-      if (/스팩|리츠$|ETN/.test(s.stockName)) continue;
-      if (s.tradeStopType && s.tradeStopType.name && s.tradeStopType.name !== 'TRADING') continue;
-      list.push({ code: s.itemCode, name: s.stockName, m, val: num(s.accumulatedTradingValue), cap: num(s.marketValue) }); // val: 백만 원, cap: 억 원
+      if (s.stockEndType !== 'stock') continue; // ETF·ETN 제외(저녁장도 없음)
+      if (!/^[0-9A-Z]{5}0$/.test(s.itemCode) || /스팩|리츠$|ETN/.test(s.stockName) || (s.tradeStopType && s.tradeStopType.name && s.tradeStopType.name !== 'TRADING')) { extra.push({ code: s.itemCode, name: s.stockName, m }); continue; } // 보통주만 계산(우선주는 끝자리가 0이 아님)
+      const px = num(s.closePrice), chg = num(s.compareToPreviousClosePrice);
+      list.push({ code: s.itemCode, name: s.stockName, m, val: num(s.accumulatedTradingValue), cap: num(s.marketValue), base: px > 0 && chg != null ? px - chg : null }); // val: 백만 원, cap: 억 원, base: 지금 가격 - 전일 대비 = 앞 거래일의 공식 종가
     }
     if (!j.stocks || j.stocks.length < 100) break;
   }
 }
-log('종목', list.length, '개', marketStatus);
+log('종목', list.length, '개 (정규장 값만 만들 주식', extra.length, '개)', marketStatus);
 if (list.length < 1500) throw new Error('종목 목록이 너무 적습니다 — 네이버 응답이 바뀌었을 수 있음');
 
 /* 2) 업종 */
@@ -141,10 +151,12 @@ for (const mk of MKTS) {
 const asOfT = idx.KOSPI[idx.KOSPI.length - 1].t, asOf = ymd(new Date(asOfT));
 log('지수 일봉', idx.KOSPI.length, idx.KOSDAQ.length, '마지막', asOf);
 
-// 같은 날짜가 이미 만들어져 있고 장 마감 자료였으면 다시 만들지 않음(하루 두 번 실행해도 커밋은 한 번)
+// 같은 날짜가 이미 정규장 마감 자료로 만들어져 있으면 다시 만들지 않음(하루 두 번 실행해도 커밋은 한 번)
+// 네이버의 marketStatus는 저녁장(16~20시)에도 OPEN이라 쓰지 않고, 시각으로 정규장이 끝났는지 본다.
+const closed = REG.done(asOfT, Date.now());
 try {
   const prev = JSON.parse(fs.readFileSync(OUT, 'utf8'));
-  if (!process.env.FORCE && prev.asOf === asOf && prev.status === 'CLOSE' && marketStatus === 'CLOSE') { log('이미 같은 날짜(', asOf, ') 자료가 있음 — 건너뜀'); process.exit(0); }
+  if (!process.env.FORCE && closed && prev.asOf === asOf && prev.status === 'CLOSE' && prev.reg && prev.reg.asOf === asOf) { log('이미 같은 날짜(', asOf, ') 자료가 있음 — 건너뜀'); process.exit(0); }
 } catch { /* 처음 */ }
 
 const got = await pool(list, 10, async (s) => candles(await getJson(`https://api.stock.naver.com/chart/domestic/item/${s.code}/day?startDateTime=${start}0000&endDateTime=${end}2359`)));
@@ -160,6 +172,95 @@ let fail = 0;
 list.forEach((s, k) => { if (Array.isArray(got[k]) && got[k].length) s.cs = got[k]; else { s.cs = []; fail++; } });
 log('일봉 받음', list.length - fail, '/', list.length);
 if (fail > list.length * 0.2) throw new Error(`일봉을 못 받은 종목이 너무 많습니다(${fail}개) — 기존 자료를 그대로 둠`);
+
+/* 3-1) 저녁장(16~20시) 값 걷어 내기 — 그날 정규장 값을 만들어 달마다 data/reg-연월.json 에 쌓고, 아래 계산은 모두 맞춘 봉으로 한다.
+ * 새 날(최근 5거래일) = 네이버 10분봉 09:00~15:30
+ * 그 앞 빈칸과 못 받은 종목 = 종가는 네이버 '전일 대비'로 되짚은 공식 종가, 고가·저가는 다음 증권 일별 시세(다음의 종가는 0.16%쯤 틀린 날이 있다 — 2026-12-31 야후와 견줌) · 다 안 되면 '?' */
+const NOW = Date.now(), rdays = idx.KOSPI.filter((k) => k.t >= REG.EVE && REG.done(k.t, NOW)).map((k) => REG.ymd(k.t)); // 정규장이 끝난 거래일
+const newest = rdays[rdays.length - 1], prevDay = rdays[rdays.length - 2];
+const regFile = (m) => new URL(`data/reg-${m}.json`, root);
+const regStat = { m10: 0, daum: 0, back: 0, unk: 0 }, regChecks = [];
+{
+  const mons = [...new Set(rdays.map((d) => d.slice(0, 6)))], old = new Map(mons.map((m) => { try { return [m, JSON.parse(fs.readFileSync(regFile(m), 'utf8'))]; } catch { return [m, null]; } }));
+  const oldTok = REG.book([...old.values()]), had = new Set([...old.values()].filter(Boolean).flatMap((f) => f.days)), lastOld = [...had].sort().pop() || '';
+  const eg = await pool(extra, 10, async (s) => candles(await getJson(`https://api.stock.naver.com/chart/domestic/item/${s.code}/day?startDateTime=${REG.ymd(REG.EVE)}0000&endDateTime=${end}2359`)));
+  extra.forEach((s, k) => { s.cs = Array.isArray(eg[k]) ? eg[k] : []; });
+  const both = [...list, ...extra], rset = new Set(rdays);
+  const md = process.env.TEST_NO_M10 ? [] : rdays.slice(-5).filter((d) => !had.has(d)); // 분봉은 최근 6거래일치만 받을 수 있다
+  const m10 = brk(async (code) => REG.bars(await getJson(`https://api.stock.naver.com/chart/domestic/item/${code}/minute10?startDateTime=${md[0]}0900&endDateTime=${md[md.length - 1]}1659`)));
+  const mg = md.length ? await pool(both, 12, async (s) => (s.cs.some((b) => b.v > 0 && md.includes(REG.ymd(b.t))) ? m10(s.code) : {})) : [];
+  // 분봉이 정말 온 날: 거래된 종목의 절반 넘게 그날 분봉이 있을 때만(네이버가 빈 답을 준 날을 '거래 없던 날'로 잘못 적지 않게)
+  const came = new Set(md.filter((d) => { let a = 0, n = 0; both.forEach((s, k) => { if (s.cs.some((b) => b.v > 0 && REG.ymd(b.t) === d)) { n++; if (mg[k] && mg[k][d]) a++; } }); return a > n * 0.5; }));
+  if (md.length) log('10분봉', md.join(' '), '못 받음', mg.filter((x) => !x || x.error).length, came.size < md.length ? `· 빈 날 ${md.filter((d) => !came.has(d)).join(' ')}` : '');
+  // 종목·날마다 보정 글자
+  const T = new Map(), full = (s, d) => d === newest || s.src === 'Y'; // 야후로 받은 봉에는 저녁장 값이 없어 '고칠 것 없음'으로 줄여 적으면 안 된다
+  both.forEach((s, k) => {
+    const t = {}, tok = oldTok(s.code), g = mg[k] && !mg[k].error ? mg[k] : null; T.set(s, t);
+    if (!s.cs.length) { rdays.forEach((d) => { const x = tok ? tok(d) : undefined; t[d] = x === undefined ? '?' : x; }); return; } // 일봉을 못 받은 종목: 앞 파일 것을 그대로
+    for (const b of s.cs) {
+      const d = REG.ymd(b.t); if (!rset.has(d)) continue;
+      const x = tok ? tok(d) : undefined, r = x === undefined ? undefined : REG.dec(b, x);
+      if (r === null) t[d] = '!';
+      else if (r !== undefined) t[d] = d === lastOld && !full(s, d) ? REG.enc(b, [r.o, r.h, r.l, r.c]) : x; // 어제 파일의 마지막 날은 고저를 늘 적어 뒀다 → 이제 굳었으니 줄여 적음
+      else if (!(b.v > 0)) t[d] = ''; // 거래가 없던 날(거래 정지 등)
+      else {
+        const e = g && REG.put(b, g[d]);
+        if (e) { t[d] = REG.enc(b, [e.o, e.h, e.l, e.c], full(s, d)); regStat.m10++; }
+        else t[d] = '?';
+      }
+    }
+    // 봉이 빠진 날(예비 출처에 아직 없음 등): 앞 파일 것을 그대로, 없으면 '모름' — '고칠 것 없음'으로 적으면 다음 날 저녁장 값이 그대로 통과한다
+    const d0 = REG.ymd(s.cs[0].t); for (const d of rdays) if (d > d0 && t[d] === undefined) { const x = tok ? tok(d) : undefined; t[d] = x === undefined ? '?' : x; }
+  });
+  // 다음 증권: 모든 종목의 가장 새 날(점검) + 빈칸이 있는 종목은 그날까지
+  const dg = await pool(both, 10, (s) => { const g = s.cs.find((b) => T.get(s)[REG.ymd(b.t)] === '?'), k = g ? rdays.indexOf(REG.ymd(g.t)) : -1; return daum(s.code, k < 0 ? 3 : rdays.length - k + 2); });
+  const barOf = (s, d) => s.cs.find((b) => REG.ymd(b.t) === d), clo = (s, d) => { const b = barOf(s, d), r = b && b.v > 0 ? REG.dec(b, T.get(s)[d]) : null; return r ? r.c : null; };
+  const same = (a, b) => Math.abs(a - b) < 0.51 + b * 1e-5, chk = (src, d, pairs, note) => { const p = pairs.filter(([a, b]) => a > 0 && b > 0); return { ...compare(src, d, p, note), eq: p.filter(([a, b]) => same(a, b)).length }; };
+  const now1 = list.map((s, k) => { const b = barOf(s, newest), r = dg[k] && dg[k][newest]; return b && r && r[0] > 0 && r[4] > 0 ? [clo(s, newest), (r[3] * b.o) / r[0], b.c] : [null, null, null]; });
+  const c1 = chk('다음 증권 정규장 종가', newest, now1, '키 없음 · 비공식'), got = now1.filter((x) => x[1] > 0);
+  // 저녁장이 열린 동안에도 다음이 정규장 값을 주는지 그날 자료로 확인한 뒤에만 가장 새 날의 빈칸에 쓴다(분봉을 통째로 못 받은 날은 '네이버 일봉의 저녁장 값과 다른가'로 본다)
+  const trust = c1.n > 200 ? c1.eq >= c1.n * 0.97 : got.length > 200 && got.filter((x) => !same(x[1], x[2])).length > got.length * 0.4;
+  // 네이버 일별 시세 {날짜: [시, 종, 전일 대비]} — from 날이 나올 때까지
+  const price1 = brk((code, page) => getJson(`https://m.stock.naver.com/api/stock/${code}/price?pageSize=60&page=${page}`));
+  const prices = async (code, from) => { const o = {}; for (let page = 1; page <= 20; page++) { const a = await price1(code, page).catch(() => []); for (const x of a) o[String(x.localTradedAt).slice(0, 10).replace(/-/g, '')] = [num(x.openPrice), num(x.closePrice), num(x.compareToPreviousClosePrice)]; if (a.length < 60 || o[from]) break; } return o; };
+  const filled = await pool(both.map((s, k) => ({ s, D: dg[k] && !dg[k].error ? dg[k] : {}, g: mg[k] && !mg[k].error ? mg[k] : null })).filter(({ s }) => s.cs.some((b) => T.get(s)[REG.ymd(b.t)] === '?')), 10, async ({ s, D, g }) => {
+    const t = T.get(s), gaps = s.cs.map((b, i) => i).filter((i) => t[REG.ymd(s.cs[i].t)] === '?'), N = await prices(s.code, REG.ymd(s.cs[gaps[0]].t)), first = Object.keys(D).sort()[0];
+    for (const i of gaps) {
+      const b = s.cs[i], nb = s.cs[i + 1], d = REG.ymd(b.t), r = d !== newest || trust ? D[d] : null, me = N[d], nx = nb && N[REG.ymd(nb.t)], set = (x, k) => { if (x === '!' || REG.dec(b, x)) { t[d] = x; regStat[k]++; return true; } return false; };
+      if (g && came.has(d) && !g[d] && r && r[4] === 0) { set('!', 'daum'); continue; } // 분봉에도 다음에도 정규장 거래가 없다 = 저녁장에서만 거래된 날
+      const off = nx && nx[0] > 0 && nx[1] != null && nx[2] != null ? nx[1] - nx[2] : null, f1 = off && nb.o / nx[0], f0 = off && me && me[0] > 0 ? b.o / me[0] : f1; // 다음 거래일 종가 - 전일 대비 = 그날 공식 종가. f: 네이버가 액면분할 등으로 고친 비율
+      const plain = off && Math.abs(f0 / f1 - 1) < 1.1 / Math.min(b.o, nb.o) + 1e-5, base = off && off * (plain ? f0 : f1); // 사이에 권리락·액면분할이 있으면 되짚은 값은 '기준가'라 종가와 다르다
+      if (r && r[0] > 0 && r[4] > 0) {
+        const f = b.o / r[0], h = r[1] * f, l = r[2] * f, c = r[3] * f;
+        if ((plain && set(REG.enc(b, [b.o, Math.max(h, base), Math.min(l, base), base], full(s, d)), 'daum')) || set(REG.enc(b, [b.o, h, l, c], full(s, d)), 'daum')) continue;
+      }
+      if (plain && set(REG.enc(b, [b.o, b.h, b.l, base], full(s, d)), 'back')) continue; // 다음에 없거나 거래량이 0으로 적힌 날: 고가·저가는 받은 그대로
+      if (plain && r && r[4] === 0) set('!', 'daum'); // 되짚은 종가가 그날 봉 밖 = 정규장 거래가 없던 날
+      else if (first && d < first && i && t[REG.ymd(s.cs[i - 1].t)] === '') set('', 'back'); // 코넥스에서 거래소로 옮기기 전날(기준가가 새로 정해져 되짚을 수 없다. 코넥스는 저녁장이 없다)
+    }
+  });
+  const ferr = filled.filter((x) => x && x.error); if (ferr.length) log('빈칸 채우기 오류', ferr.length, '종목:', ferr[0].error);
+  // 점검: ① 가장 새 날 = 다음 증권 ② 그 앞 거래일 = 네이버 '전일 대비'로 되짚은 공식 종가(아침에 목록이 새로 시작했으면 가장 새 날과 견줌)
+  const c2 = [prevDay, newest].filter(Boolean).map((d) => chk('네이버 전일 대비로 되짚은 공식 종가', d, list.map((s) => [clo(s, d), s.base]), '키 없음 · 비공식')).sort((a, b) => b.eq - a.eq)[0];
+  regChecks.push(...[c1, c2].filter((c) => c && c.n));
+  // 파일: 종목마다 한 줄(날마다 바뀐 만큼만 쌓이게). 목록에서 빠진 종목(상장 폐지)의 줄은 그대로 두고, 바뀐 달만 새로 쓴다
+  const files = mons.map((m) => {
+    const o = old.get(m), days = rdays.filter((d) => d.startsWith(m)), s = { ...(o ? o.s : {}) };
+    if (o && days.length < o.days.length) return o; // 일봉을 받은 기간보다 앞에서 시작한 달
+    for (const r of both) { const t = T.get(r); if (days.some((d) => t[d] !== undefined)) s[r.code] = days.map((d) => t[d] ?? '').join(',').replace(/,+$/, ''); }
+    return { v: 1, days, s };
+  });
+  const tok = REG.book(files);
+  for (const s of list) { const f = REG.fix(s.cs, tok(s.code), null, NOW), dark = barOf(s, newest) && T.get(s)[newest] === '?'; s.cs = f.cs; if (f.drop || f.un.length || dark) regStat.unk++; }
+  log('정규장 값', rdays.length, '일 · 10분봉', regStat.m10, '· 다음 증권+전일 대비', regStat.daum, '· 전일 대비만', regStat.back, '· 모르는 날이 있는 종목', regStat.unk);
+  if (regStat.unk > list.length * 0.2) throw new Error(`정규장 값을 못 만든 종목이 너무 많습니다(${regStat.unk}개) — 기존 자료를 그대로 둠`);
+  fs.mkdirSync(new URL('data/', root), { recursive: true });
+  mons.forEach((m, k) => {
+    const { v, days, s } = files[k], text = `{"v":${v},"days":${JSON.stringify(days)},"s":{\n${Object.keys(s).sort().map((c) => `"${c}":"${s[c]}"`).join(',\n')}\n}}\n`;
+    let was = ''; try { was = fs.readFileSync(regFile(m), 'utf8').replace(/\r\n/g, '\n'); } catch { /* 처음 */ }
+    if (was !== text) { fs.writeFileSync(regFile(m), text); log(`data/reg-${m}.json`, (text.length / 1024).toFixed(0), 'KB'); }
+  });
+}
 
 /* 4) 종목별 지표 */
 const idxMap = MKTS.map((mk) => new Map(idx[mk].map((k) => [k.t, k.c])));
@@ -264,30 +365,14 @@ await pool(cands, corpMap ? 4 : 8, async (s) => {
 for (const s of cands) if (s.cz && s.cz.n >= 5) { const i = today(s), h = s.hits.get(i); if (h) h.b |= 1 << PK.indexOf('cs5'); }
 log('CANSLIM 끝', DART ? `· OpenDART EPS ${SRC.dart}종목(실패 ${SRC.dartFail})` : '· OpenDART 키 없음 → 네이버 재무');
 
-/* 9-1) 자료 점검: 같은 날 종가를 다른 출처와 비교(1% 안이면 일치 — 네이버는 NXT 포함 등으로 조금 다를 수 있음) */
+/* 9-1) 자료 점검: 맞춘 정규장 종가를 다른 출처의 공식 종가와 비교(eq = 똑같은 종목 수, match = 1% 안) */
 const byCode = new Map(live.map((s) => [s.code, s]));
 const closeOn = (s, ymdStr) => { const i = s.at.get(dt(ymdStr)); return i == null ? null : s.cs[i].c; };
 function compare(src, date, pairs, note) {
   const ok2 = pairs.filter(([a, b]) => a > 0 && b > 0), diff = ok2.map(([a, b]) => Math.abs(a / b - 1) * 100);
   return { src, date, n: ok2.length, match: ok2.length ? Math.round((diff.filter((d) => d <= 1).length / ok2.length) * 1000) / 10 : null, medDiff: ok2.length ? Math.round(LEAD.med(diff) * 100) / 100 : null, note };
 }
-const checks = [];
-// ① FinanceDataReader 공개 캐시(키 없음, 깃허브 개인 저장소 — 점검에만 쓰고 다시 배포하지 않음)
-try {
-  const d = `${asOf.slice(0, 4)}-${asOf.slice(4, 6)}-${asOf.slice(6, 8)}`;
-  const r = await fetch(`https://raw.githubusercontent.com/FinanceData/fdr_krx_data_cache/refs/heads/master/data/listing/krx/${d}.csv`);
-  if (r.ok) {
-    const lines = (await r.text()).trim().split('\n'), head = lines[0].split(','), ci = head.indexOf('Code'), cl = head.indexOf('Close');
-    const pairs = []; for (const ln of lines.slice(1)) { const c = ln.split(','); const s = byCode.get(c[ci]); if (s) pairs.push([closeOn(s, asOf), num(c[cl])]); }
-    checks.push(compare('FinanceDataReader 캐시', asOf, pairs, '키 없음 · 비공식'));
-  } else log('FDR 캐시 없음', r.status);
-} catch (e) { log('FDR 캐시 점검 실패', e.message); }
-// ② 야후(키 없음): 시가총액 상위 60종목만
-try {
-  const top = [...live].filter((s) => s.cap).sort((a, b) => b.cap - a.cap).slice(0, 60);
-  const yr = await pool(top, 4, async (s) => { const cs = await yahoo(`${s.code}.${s.m === 0 ? 'KS' : 'KQ'}`); const k = cs.find((x) => x.t === asOfT); return k ? k.c : null; });
-  checks.push(compare('야후 파이낸스', asOf, top.map((s, k) => [closeOn(s, asOf), typeof yr[k] === 'number' ? yr[k] : null]), '키 없음 · 비공식 · 시총 상위 60종목'));
-} catch (e) { log('야후 점검 실패', e.message); }
+const checks = regChecks; // ① 다음 증권 ② 네이버 전일 대비 — 3-1에서 전 종목을 세어 둔 것
 // ③ KRX Open API(공식, 키 필요): 그날 전 종목
 if (KRXK) {
   try {
@@ -312,7 +397,7 @@ if (DGK) {
     checks.push(compare('공공데이터포털 금융위(공식)', pd, pairs, '키 사용 · 하루 늦게 나옴'));
   } catch (e) { log('공공데이터포털 점검 실패', e.message); }
 }
-log('자료 점검', checks.map((c) => `${c.src} ${c.n}종목 일치 ${c.match}%`).join(' / '));
+log('자료 점검', checks.map((c) => `${c.src} ${c.date} ${c.n}종목 가운데 똑같음 ${c.eq ?? '-'} · 1% 안 ${c.match}%`).join(' / '));
 
 /* 10) 조건 성적표: 최근 200거래일 동안 조건에 '새로' 걸린 날 종가 → 5·20·60거래일 뒤 수익률(같은 기간 지수 대비도) */
 const SB = PK.filter((k) => k !== 'cs5'); // CANSLIM은 그날 기준 실적 자료가 없어 뺌
@@ -361,8 +446,8 @@ const stocks = live.map((s) => {
     s.eps ? (s.eps.qTurn ? 'T' : s.eps.q) : null, s.eps ? (s.eps.aTurn ? 'T' : s.eps.a) : null, s.epsSrc || null, s.src || null];
 });
 const out = {
-  v: 1, asOf, status: marketStatus, builtAt: new Date().toISOString(), took: Math.round((Date.now() - t0) / 1000),
-  note: '네이버 증권(비공식) 일봉으로 계산한 공부용 결과. 매매 권유가 아님.',
+  v: 1, asOf, status: closed ? 'CLOSE' : 'OPEN', reg: { from: REG.ymd(REG.EVE), asOf: newest, unk: regStat.unk }, builtAt: new Date().toISOString(), took: Math.round((Date.now() - t0) / 1000),
+  note: '네이버 증권(비공식) 일봉을 정규장(15:30 종가) 값으로 맞춰 계산한 공부용 결과. 매매 권유가 아님.',
   presets: PLIST, mm: LEAD.MM, csNames: LEAD.CS, markets: MKTS, fields: FIELDS,
   counts, weather, breadth, sectors: sectors, secNames: secs.map((x) => x.name), scoreboard, checks, sources: { candles: '네이버 증권', fallback: SRC.yahoo + SRC.yahooIdx, eps: DART ? (corpMap ? 'OpenDART+네이버' : '네이버(OpenDART 실패)') : '네이버', dart: SRC.dart, keys: { dart: !!DART, krx: !!KRXK, datagokr: !!DGK } }, sbFrom: ymd(new Date(dates[0][0])), hz: HZ,
   stocks,

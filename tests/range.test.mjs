@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 const root = new URL('..', import.meta.url);
 const ctx = vm.createContext({ console, Math, Number, Array, Object, Set, Map, JSON, Infinity, NaN, isFinite, String, Date });
-for (const f of ['signal.js', 'range.js']) vm.runInContext(fs.readFileSync(new URL(f, root), 'utf8').replace(/^const (KS|RG) =/m, 'globalThis.$1 ='), ctx, { filename: f });
+for (const f of ['signal.js', 'reg.js', 'range.js']) vm.runInContext(fs.readFileSync(new URL(f, root), 'utf8').replace(/^const (KS|REG|RG) =/m, 'globalThis.$1 ='), ctx, { filename: f });
 vm.runInContext("globalThis.won = (x) => Math.round(x).toLocaleString('ko-KR'); globalThis.pct = (x, d = 2) => (x > 0 ? '+' : '') + x.toFixed(d) + '%'; globalThis.kDate = (t) => new Date(t + 9 * 3600e3).toISOString().slice(5, 10);", ctx);
 const { RG } = ctx;
 let pass = 0, fail = 0;
@@ -23,12 +23,12 @@ const at = (i, h, m) => T0 + i * D + (h * 60 + m) * 60e3; // i번째 날 한국 
   ok('채점: 안 + 위 + 아래 = 전체, 1년 = 250번', R.rows.every((r) => r.s.hit + r.s.up + r.s.dn === r.s.n) && s.n === 250, R.rows.map((r) => r.s));
   ok('기준은 마지막 종가, 멀수록 넓다', R.base === cs[399].c && R.rows[0].hi < R.rows[1].hi && R.rows[1].hi < R.rows[2].hi);
   const c = cs.map((k) => k.c), b = RG.band(c, 398, 1), L = R.log[0]; ok('최근 채점 첫 줄 = 전날 범위와 오늘 종가', R.log.length === 10 && L.t === cs[399].t && L.c === c[399] && L.lo === b.lo && L.p === (c[399] > b.hi ? 1 : c[399] < b.lo ? -1 : 0)); }
-{ const cs = series(200, 0.02), n = (h, m, st) => RG.closed(cs, at(199, h, m), st).length;
-  ok('장중 오늘 봉은 뺀다(시각·상태 둘 다 확인)', n(8, 30, 'CLOSE') === 199 && n(15, 39, '') === 199 && n(16, 0, 'OPEN') === 199);
-  ok('장 끝난 오늘 봉·지난 봉은 쓴다', n(15, 40, 'CLOSE') === 200 && RG.closed(cs, at(200, 9, 30), 'OPEN').length === 200);
-  ok('장중 표시', RG.calc(cs, at(199, 11, 0), 'OPEN').live === true && RG.calc(cs, at(200, 11, 0), 'OPEN').live === false);
+{ const cs = series(200, 0.02), n = (h, m) => RG.closed(cs, at(199, h, m)).length;
+  ok('장중 오늘 봉은 뺀다', n(8, 30) === 199 && n(15, 39) === 199);
+  ok('정규장이 끝난 오늘 봉(저녁장이 열린 16~20시에도)·지난 봉은 쓴다', n(15, 40) === 200 && n(16, 0) === 200 && n(19, 30) === 200 && RG.closed(cs, at(200, 9, 30)).length === 200);
+  ok('장중 표시', RG.calc(cs, at(199, 11, 0)).live === true && RG.calc(cs, at(199, 17, 0)).live === false && RG.calc(cs, at(200, 11, 0)).live === false);
   const h = cs.map((k, i) => (i === 100 ? { ...k, v: 0 } : k)), z = cs.map((k, i) => (i === 199 ? { ...k, v: 0 } : k)); // 거래 정지일이 섞이거나 오늘이 정지일
-  ok('장이 끝났으면 거래 정지일이 있어도 장중이라고 하지 않는다', RG.calc(h, at(199, 16, 0), 'CLOSE').live === false && RG.calc(z, at(199, 16, 0), 'CLOSE').live === false && RG.calc(h, at(199, 11, 0), '').live === true); }
+  ok('장이 끝났으면 거래 정지일이 있어도 장중이라고 하지 않는다', RG.calc(h, at(199, 16, 0)).live === false && RG.calc(z, at(199, 16, 0)).live === false && RG.calc(h, at(199, 11, 0)).live === true); }
 { const R = RG.calc(series(400, 0.02, 10500), at(500, 12, 0)); ok('채점은 화면에 보이는 범위와 같은 값으로 한다', R.log.every((x) => x.lo === ctx.KS.rnd(x.lo, 0) && x.hi === ctx.KS.rnd(x.hi, 0) && x.p === (x.c > x.hi ? 1 : x.c < x.lo ? -1 : 0))); }
 { const cs = series(200, 0.02); for (let k = 150; k < 160; k++) cs[k] = { ...cs[k], c: cs[149].c, v: 0 };
   ok('거래 정지일(거래량 0)은 뺀다', RG.closed(cs, at(300, 12, 0)).length === 190);

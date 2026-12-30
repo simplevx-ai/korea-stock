@@ -8,16 +8,11 @@
 const RG = (() => {
   const Z = 1.2816, N = 60, YEAR = 250, LOG = 10;
   const HS = [[1, '다음 거래일', ''], [5, '5거래일 뒤', '약 1주'], [22, '22거래일 뒤', '약 한 달']];
-  const kst = (t) => new Date(t + 9 * 3600e3);
-  const day = (t) => kst(t).toISOString().slice(0, 10);
 
-  // 마지막 봉이 아직 장이 끝나지 않은 오늘 봉인가
-  function unfinished(cs, now, status) {
-    const last = cs[cs.length - 1]; if (!last || day(last.t) !== day(now)) return false;
-    const d = kst(now); return status === 'OPEN' || d.getUTCHours() * 100 + d.getUTCMinutes() < 1540;
-  }
+  // 마지막 봉이 아직 정규장이 끝나지 않은 오늘 봉인가(네이버의 OPEN은 저녁장에도 나오므로 시각으로만 본다 — 끝나는 시각은 reg.js)
+  const unfinished = (cs, now) => { const last = cs[cs.length - 1]; return !!last && !REG.done(last.t, now); };
   // 끝난 봉만 남긴다: 장이 끝나지 않은 오늘 봉과 거래 정지일(거래량 0)은 뺀다
-  const closed = (cs, now = Date.now(), status = '') => (unfinished(cs, now, status) ? cs.slice(0, -1) : cs).filter((k) => k.c > 0 && k.v !== 0);
+  const closed = (cs, now = Date.now()) => (unfinished(cs, now) ? cs.slice(0, -1) : cs).filter((k) => k.c > 0 && k.v !== 0);
   // i번째 봉까지의 최근 60일 하루 흔들림(수익률의 표준편차). 자료가 모자라거나 움직임이 없으면 null
   function sigma(c, i) {
     if (i < N) return null;
@@ -49,10 +44,10 @@ const RG = (() => {
     for (let i = c.length - 2; i >= N && out.length < take; i--) { const b = band(c, i, 1); if (b) out.push({ t: cs[i + 1].t, lo: b.lo, hi: b.hi, c: c[i + 1], p: place(b, c[i + 1]) }); }
     return out;
   }
-  function calc(cs, now = Date.now(), status = '') {
-    const a = closed(cs, now, status), c = a.map((k) => k.c), i = c.length - 1;
+  function calc(cs, now = Date.now()) {
+    const a = closed(cs, now), c = a.map((k) => k.c), i = c.length - 1;
     if (i < N || sigma(c, i) == null) return null;
-    return { t: a[i].t, base: c[i], live: unfinished(cs, now, status), rows: HS.map(([h, name, sub]) => ({ h, name, sub, ...band(c, i, h), s: score(c, h) })), log: log(a, c) };
+    return { t: a[i].t, base: c[i], live: unfinished(cs, now), rows: HS.map(([h, name, sub]) => ({ h, name, sub, ...band(c, i, h), s: score(c, h) })), log: log(a, c) };
   }
 
   /* ── 화면 ── */

@@ -8,7 +8,7 @@
  * 배포: 배포 → 새 배포 → 유형 '웹 앱' → 실행: 나 → 액세스: 모든 사용자 → 나온 주소(…/exec)를 앱 ⚙️ 설정에 붙여 넣기.
  * 요청: GET …/exec?a=동작&…  응답: JSON { ok:true, … } 또는 { ok:false, error }
  */
-const VERSION = 12; // 15: 급등락 텔레그램·ntfy는 디스코드 실패 때만 · 14: 5분봉 ±1%만 · 13: 폰 알람 텔레그램 · 12: 급등락은 WEBHOOK_SPIKE 채널로(없으면 WEBHOOK) · 11: 네이버 일봉이 막히면 야후 일봉으로 대신 · 10: 전 종목 계산 자료로 관심 종목 새로 걸림·빠짐·한 조건 모자람 알림(하루 한 번) · 9: 폰 알람 앱(ntfy) 연결 · 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록 · 4: 알림준비를 맨 위로 · 5: 비트코인·나스닥 급등락 알림(1분) · 6: 급등락 기준 5분봉 ±1% · 7: 알림 소리는 '차트확인'만 · 8: 3분봉 ±0.5% 추가·새벽(0~6시) 조용
+const VERSION = 16; // 16: 저녁장(16~20시) 값을 걷어 낸 정규장 값(reg)·장 마감 점수 알림도 정규장 종가로 · 15: 급등락 텔레그램·ntfy는 디스코드 실패 때만 · 14: 5분봉 ±1%만 · 13: 폰 알람 텔레그램 · 12: 급등락은 WEBHOOK_SPIKE 채널로(없으면 WEBHOOK) · 11: 네이버 일봉이 막히면 야후 일봉으로 대신 · 10: 전 종목 계산 자료로 관심 종목 새로 걸림·빠짐·한 조건 모자람 알림(하루 한 번) · 9: 폰 알람 앱(ntfy) 연결 · 2: 시장 전체(market)·업종/테마 종목(group) · 3: 호가·공시·알림(디스코드)·업종 기록 · 4: 알림준비를 맨 위로 · 5: 비트코인·나스닥 급등락 알림(1분) · 6: 급등락 기준 5분봉 ±1% · 7: 알림 소리는 '차트확인'만 · 8: 3분봉 ±0.5% 추가·새벽(0~6시) 조용
 const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
 const SORTS = ['marketValue', 'quantTop', 'up', 'down', 'priceTop', 'searchTop'];
 const MKTS = ['KOSPI', 'KOSDAQ'];
@@ -97,6 +97,7 @@ function route_(p) {
     case 'candles': return { code: p.code, tf: tf_(p.tf), cs: candles_(p.code, p.tf, p.from) };
     case 'minute': return { code: p.code, n: int_(p.n, 5, 1, 60), cs: minute_(p.code, int_(p.n, 5, 1, 60), int_(p.days, 5, 1, 10)) };
     case 'multi': return multi_(p);
+    case 'reg': return { data: reg_(String(p.codes || '').split(','), p.from) };
     case 'market': return market_();
     case 'group': return group_(p);
     case 'orderbook': return orderbook_(p);
@@ -227,6 +228,38 @@ function multi_(p) {
     });
   }
   return { days: int_(p.days, 200, 60, 400), data: res };
+}
+
+/* ── 정규장 값: 네이버 일봉에는 저녁장(16~20시) 값이 섞여 있어, 매일 계산이 올라오기 전 며칠은 10분봉(09:00~15:30)으로 직접 만든다(reg.js) ──
+ * from: yyyymmdd(최근 6거래일 안) → { 코드: { 날짜: [시, 고, 저, 종] } } */
+function reg_(list, from) {
+  const codes = list.map((c) => String(c).trim()).filter(Boolean).slice(0, 60).map(code_), now = Date.now(), d1 = REG.ymd(now), d0 = REG.ymd(now - 9 * 86400000);
+  const start = /^\d{8}$/.test(from || '') && from > d0 ? from : d0, fin = REG.phase(now).done, key = (c) => 'r' + c + start + d1 + (fin ? 'E' : 'L'), cache = CacheService.getScriptCache(), out = {}, need = [];
+  codes.forEach((c) => { const hit = cache.get(key(c)); if (hit) out[c] = JSON.parse(hit); else need.push(c); });
+  for (let i = 0; i < need.length; i += 20) {
+    const part = need.slice(i, i + 20);
+    const rs = UrlFetchApp.fetchAll(part.map((c) => ({ url: `https://api.stock.naver.com/chart/domestic/item/${c}/minute10?startDateTime=${start}0900&endDateTime=${d1}1659`, muteHttpExceptions: true, headers: { 'User-Agent': UA } })));
+    rs.forEach((r, k) => {
+      if (r.getResponseCode() !== 200) return;
+      try { const b = REG.bars(JSON.parse(r.getContentText('UTF-8'))); if (!fin) delete b[d1]; out[part[k]] = b; cache.put(key(part[k]), JSON.stringify(b), fin && b[d1] ? 3600 : 60); } catch (e) { /* 못 읽은 종목은 빠짐 */ }
+    });
+  }
+  return out;
+}
+/* 받은 일봉 { 코드: 봉[] }을 정규장 값으로 맞춤: 앱이 올려 둔 data/reg-연월.json + 최근 며칠은 10분봉.
+ * 못 맞춘 종목은 뺀다(저녁장 값으로 알리지 않게). 파일을 못 받으면 오류. 빠진 종목은 알림 계산이 10분 뒤 다시 한다 */
+function regFix_(map) {
+  const now = Date.now(), codes = Object.keys(map), out = {}; if (!codes.length) return out;
+  const first = Math.min.apply(null, codes.map((c) => (map[c].length ? map[c][0].t : now))), ms = REG.months(first, now);
+  const files = UrlFetchApp.fetchAll(ms.map((m) => ({ url: `${APP_URL}data/reg-${m}.json?t=${Math.floor(now / 600000)}`, muteHttpExceptions: true }))).map((r, i) => {
+    if (r.getResponseCode() === 200) return JSON.parse(r.getContentText('UTF-8'));
+    if (r.getResponseCode() === 404 && i === ms.length - 1) return null; // 달의 첫 거래일에는 이번 달 파일이 아직 없다
+    throw new Error('정규장 값 파일을 못 받음 ' + ms[i]);
+  });
+  const tok = REG.book(files), fix = (c, ext) => { const t = tok(c); return t ? REG.fix(map[c], t, ext, now) : { cs: map[c], un: [], drop: '' }; }; // 파일에 없는 종목 = ETF 등(저녁장 없음)
+  const ask = codes.filter((c) => { const f = fix(c); return f.drop || f.un.length; }), ext = ask.length ? reg_(ask, '') : {};
+  codes.forEach((c) => { const f = fix(c, ext[c]), last = f.cs.length ? REG.ymd(f.cs[f.cs.length - 1].t) : ''; if (!f.drop && f.un.length < 3 && f.un.indexOf(last) < 0) out[c] = f.cs; });
+  return out;
 }
 
 /* ── 시장 전체: 코스피·코스닥(지수·투자자별 순매수·프로그램·상승/하락 종목 수·거래대금) + 해외(나스닥 선물·미국 지수·환율·유가·미 국채) + 업종·테마 ── */
@@ -365,7 +398,7 @@ function alertRun() {
   try {
     if (N.dow === 0 || N.dow === 6 || N.hm < 750 || N.hm > 2010) return; // 주말·밤에는 쉼
     const rules = getJ_('ALERTS', []), watch = getJ_('WATCH', []), opts = getJ_('OPTS', { disc: true });
-    const msgs = []; let changed = false;
+    const msgs = []; let changed = false, late = '';
     // ① 가격 도달(정규장 9:00~15:35, 10분 간격이라 순간 터치는 놓칠 수 있음)
     const pr = rules.filter((r) => (r.type === 'above' || r.type === 'below') && !(r.once && r.firedAt));
     if (pr.length && N.hm >= 900 && N.hm <= 1535) {
@@ -395,17 +428,25 @@ function alertRun() {
       });
       setJ_('DISC_SEEN', seen);
     }
-    // ③ 장 마감 뒤 하루 한 번(15:45~)
-    if (N.hm >= 1545 && P.getProperty('DAILY_DONE') !== N.ymd) {
-      P.setProperty('DAILY_DONE', N.ymd);
-      try { sectorSnap_(N.ymd); } catch (e) { /* 업종 기록 실패는 넘어감 */ }
+    // ③ 정규장이 끝난 뒤 하루 한 번(15:45~, 수능일은 16:40~). 값을 못 받은 종목은 적어 두고(DAILY_LEFT) 10분마다 그 종목만 다시 해 본다
+    const left = getJ_('DAILY_LEFT', null), again = !!left && left.d === N.ymd;
+    if (N.hm >= 1545 && REG.phase(Date.now()).done && (again || P.getProperty('DAILY_DONE') !== N.ymd)) {
+      if (!again) { P.setProperty('DAILY_DONE', N.ymd); try { sectorSnap_(N.ymd); } catch (e) { /* 업종 기록 실패는 넘어감 */ } }
       const today = new Date().toISOString().slice(0, 10);
-      const dr = rules.filter((r) => (r.type === 'score' || r.type === 'cond') && !(r.once && r.firedAt));
+      const dr = rules.filter((r) => (r.type === 'score' || r.type === 'cond') && !(r.once && r.firedAt) && (!again || left.codes.indexOf(r.code) >= 0));
+      if (again && !dr.length) P.deleteProperty('DAILY_LEFT');
       if (dr.length) {
-        const d = multi_({ codes: dr.map((r) => r.code).filter((c, i, a) => a.indexOf(c) === i).join(','), days: 330 }).data;
+        const codes = dr.map((r) => r.code).filter((c, i, a) => a.indexOf(c) === i), bars = {}; let d = {};
+        try {
+          const raw = multi_({ codes: codes.join(','), days: 330 }).data;
+          Object.keys(raw).forEach((c) => { if (Array.isArray(raw[c])) bars[c] = raw[c].map((k) => ({ t: k[0], o: k[1], h: k[2], l: k[3], c: k[4], v: k[5] })); });
+          d = regFix_(bars);
+        } catch (e) { late = String(e && e.message || e); }
+        const miss = codes.filter((c) => !d[c]);
+        if (miss.length) { setJ_('DAILY_LEFT', { d: N.ymd, codes: miss }); late = late || `정규장 값을 아직 못 받은 종목 ${miss.length}개`; } else P.deleteProperty('DAILY_LEFT');
         dr.forEach((r) => {
-          const a = d[r.code]; if (!Array.isArray(a) || a.length < 130) return;
-          const cs = a.map((k) => ({ t: k[0], o: k[1], h: k[2], l: k[3], c: k[4], v: k[5] })), I = KS.ind(cs), i = cs.length - 1;
+          const cs = d[r.code]; if (!cs || cs.length < 130) return;
+          const I = KS.ind(cs), i = cs.length - 1;
           if (r.type === 'score') { const s = KS.techScore(cs, I, i).score; if (s >= r.v) { msgs.push(`🎯 **${r.name || r.code}** 진입 점수 ${s}점(${KS.grade(s).g}) — 설정 ${r.v}점 이상 · 종가 ${fmtW_(cs[i].c)}원`); r.firedAt = today; changed = true; } }
           else { const m = KS.matches(cs, I).filter((c) => !r.conds.length || r.conds.indexOf(c) >= 0); if (m.length) { msgs.push(`🔍 **${r.name || r.code}** 조건 일치: ${m.map((c) => KS.PRESETS[c].name).join(', ')} · 종가 ${fmtW_(cs[i].c)}원`); r.firedAt = today; changed = true; } }
         });
@@ -415,13 +456,13 @@ function alertRun() {
     if (opts.daily !== false && watch.length && N.hm >= 1600) { try { msgs.push.apply(msgs, dailyWatch_(watch)); } catch (e) { /* 자료가 없거나 늦으면 다음 10분에 다시 */ } }
     if (changed) setJ_('ALERTS', rules);
     if (msgs.length) discord_(`🇰🇷 **한국 주식 알림** ${Utilities.formatDate(new Date(), 'Asia/Seoul', 'M/d HH:mm')}\n` + msgs.join('\n'));
-    P.setProperty('LAST_RUN', new Date().toISOString()); P.deleteProperty('LAST_ERR');
+    P.setProperty('LAST_RUN', new Date().toISOString()); if (late) P.setProperty('LAST_ERR', new Date().toISOString() + ' ' + late); else P.deleteProperty('LAST_ERR');
   } catch (err) { P.setProperty('LAST_ERR', new Date().toISOString() + ' ' + String(err && err.message || err)); }
 }
 
 /* 전 종목 계산 자료(앱 data/daily.json — GitHub Actions가 평일 장 마감 뒤 만듦)에서 관심 종목 소식만 골라 줄로 만듦.
  * 같은 기준일 자료는 한 번만(DAILY_ASOF). 볼 것: 조건에 새로 걸림 🆕 · 빠짐 · 미너비니 7/8(한 조건만 모자람) · CANSLIM 4/7 */
-const DAILY_URL = 'https://simplevx-ai.github.io/korea-stock/data/daily.json';
+const APP_URL = 'https://simplevx-ai.github.io/korea-stock/', DAILY_URL = APP_URL + 'data/daily.json';
 function dailyWatch_(watch) {
   const P = PROPS(), r = UrlFetchApp.fetch(DAILY_URL + '?t=' + Date.now(), { muteHttpExceptions: true });
   if (r.getResponseCode() !== 200) return [];
@@ -539,7 +580,7 @@ function 연결확인() {
 }
 
 
-/* ═════════ 아래는 앱과 같은 계산 파일(자동으로 붙임 — 여기서 고치지 말고 signal.js·events.js를 고친 뒤 node relay/build.mjs) ═════════ */
+/* ═════════ 아래는 앱과 같은 계산 파일(자동으로 붙임 — 여기서 고치지 말고 signal.js·events.js·reg.js를 고친 뒤 node relay/build.mjs) ═════════ */
 /* 한국 주식 스캐너 — 지표·진입 점수·분할 매수/매도 계획 (계산만, 화면·네트워크·주문 없음)
  * 점수는 정해 둔 규칙으로 센 값이고 매수·매도 추천이 아니다(공부용). 같은 데이터면 늘 같은 결과.
  * 봉: 오래된 것부터 [{t, o, h, l, c, v}]
@@ -773,5 +814,129 @@ const EV = (() => {
     return out;
   }
   return { classify, badges };
+})();
+
+/* 🕞 정규장 값 맞추기 — 일봉에 섞인 저녁장(16~20시) 값을 걷어 낸다 (앱 · 매일 계산 tools/build-daily.mjs · 중계 relay/src.gs 가 같이 씀)
+ * 왜: 2026-09-14부터 거래소에 저녁장이 생겼다. 네이버 일봉의 종가는 저녁장 마지막 값이고 고가·저가에도 저녁장 값이 들어간다.
+ * 어떻게: 매일 계산이 10분봉(09:00~15:30)으로 그날 정규장 값을 만들어 달마다 data/reg-연월.json 에 쌓는다. 앱은 받은 일봉에 그 값을 입힌다.
+ *     가격 대신 '시가에서 몇 % 떨어졌나'만 적는다 — 시가는 저녁장과 상관없고, 나중에 액면분할로 지난 주가가 바뀌어도 그대로 맞는다.
+ * ETF·ETN·지수는 저녁장이 없어 파일에 없다 → 받은 그대로 쓴다. 거래량은 하루 전체 그대로 둔다.
+ * 계산만 한다(화면·네트워크 없음). 봉: {t, o, h, l, c, v}
+ */
+
+const REG = (() => {
+  const DAY = 86400e3, H9 = 9 * 3600e3;
+  const EVE = Date.UTC(2026, 8, 14) - H9; // 저녁장 첫날(한국 자정)
+  const LATE = { 20261119: 60, 20271118: 60 }; // 수능일: 10:00~16:30 (해마다 확인)
+  const ymd = (t) => new Date(t + H9).toISOString().slice(0, 10).replace(/-/g, '');
+  const endMin = (d) => 930 + (LATE[d] || 0); // 정규장이 끝나는 분(15:30)
+  const near = (a, b) => Math.abs(a - b) < 0.51;
+
+  /* 지금이 그날 정규장의 어디쯤인가 — done: 종가가 정해짐(15:40부터) · eve: 저녁장 값이 섞이기 시작(16:00부터) */
+  function phase(now) {
+    const k = new Date(now + H9), d = ymd(now), m = k.getUTCHours() * 60 + k.getUTCMinutes(), e = endMin(d);
+    return { d, m, done: m >= e + 10, eve: m >= e + 30 };
+  }
+  const done = (t, now) => { const p = phase(now), d = ymd(t); return d < p.d || (d === p.d && p.done); }; // 그 봉의 정규장이 끝났나
+  const mixed = (t, now) => { const p = phase(now), d = ymd(t); return t >= EVE && (d < p.d || (d === p.d && p.eve)); }; // 저녁장 값이 섞였을 수 있는 봉인가
+
+  /* 보정 글자: 종가[^고가][_저가] — 저마다 시가에서 떨어진 만분율(36진수). 그걸로 원까지 안 맞으면(중간가 체결 등) ~천만분율
+   * '' = 고칠 것 없음 · '!' = 정규장 거래가 없던 날(봉을 뺀다) · '?' = 모름 */
+  const RE = /^(~?-?[0-9a-z]+)(?:\^(~?-?[0-9a-z]+))?(?:_(~?-?[0-9a-z]+))?$/;
+  const tick = (p) => (p < 2000 ? 1 : p < 5000 ? 5 : p < 20000 ? 10 : p < 50000 ? 50 : p < 200000 ? 100 : p < 500000 ? 500 : 1000);
+  const grid = (b) => [b.o, b.h, b.l, b.c].every((p) => p % tick(p) === 0); // 호가 단위에 맞는 봉(수정주가가 아님)
+  const at = (b, g, s) => { // 글자 → 값. s: 1(위로 +) 또는 -1(저가: 아래로 +)
+    if (g[0] === '~') { const p = b.o * (1 + (s * parseInt(g.slice(1), 36)) / 1e7); return Number.isInteger(b.o) ? Math.round(p) : p; }
+    const p = b.o * (1 + (s * parseInt(g, 36)) / 1e4), u = tick(p);
+    return grid(b) ? Math.round(p / u) * u : Number.isInteger(b.o) ? Math.round(p) : p;
+  };
+  const put1 = (b, p, s) => { const r = s * (p / b.o - 1), g = Math.round(r * 1e4).toString(36); return near(at(b, g, s), p) ? g : '~' + Math.round(r * 1e7).toString(36); };
+
+  // b: 받은 봉, r: 정규장 [시, 고, 저, 종], full: 고가·저가를 늘 적음(그날 저녁에 받은 봉은 고저가 더 벌어질 수 있음)
+  function enc(b, r, full) {
+    const h = full || !near(b.h, r[1]), l = full || !near(b.l, r[2]);
+    if (!h && !l && near(b.c, r[3])) return '';
+    return put1(b, r[3], 1) + (h ? '^' + put1(b, r[1], 1) : '') + (l ? '_' + put1(b, r[2], -1) : '');
+  }
+  // 봉에 보정 글자를 입힘. null = 뺄 봉, undefined = 모르거나 맞지 않음
+  function dec(b, s) {
+    if (s === '') return b;
+    if (s === '!') return null;
+    const m = RE.exec(s || '?'); if (!m) return undefined;
+    const c = at(b, m[1], 1), h = m[2] ? at(b, m[2], 1) : b.h, l = m[3] ? at(b, m[3], -1) : b.l, e = 1 + b.o * 0.0002;
+    // 정규장 값은 받은 봉의 고가·저가 안에 있어야 한다
+    if (c > b.h + e || c < b.l - e || h > b.h + e || l < b.l - e || h < Math.max(b.o, c) - e || l > Math.min(b.o, c) + e) return undefined;
+    return { t: b.t, o: b.o, h: Math.max(h, b.o, c), l: Math.min(l, b.o, c), c, v: b.v };
+  }
+  // 분봉으로 만든 정규장 값 [시, 고, 저, 종]을 봉에 입힘(시가가 같아야 같은 눈금)
+  function put(b, r) {
+    if (!r || !near(b.o, r[0])) return undefined;
+    const n = (x) => (Number.isInteger(b.o) ? Math.round(x) : x);
+    return { t: b.t, o: b.o, h: n(r[1]), l: n(r[2]), c: n(r[3]), v: b.v };
+  }
+
+  /* 네이버 분봉 줄 → { 날짜: 정규장 [시, 고, 저, 종] }. 15:30 봉(종가)까지만, 시간외·저녁장은 버림 */
+  function bars(rows) {
+    const o = {};
+    for (const k of rows || []) {
+      const s = String(k.localDateTime), d = s.slice(0, 8), m = +s.slice(8, 10) * 60 + +s.slice(10, 12), c = k.currentPrice;
+      if (!(c > 0) || m < 540 || m > endMin(d)) continue;
+      const h = k.highPrice || c, l = k.lowPrice || c, q = o[d];
+      if (!q) o[d] = [k.openPrice || c, h, l, c]; else { if (h > q[1]) q[1] = h; if (l < q[2]) q[2] = l; q[3] = c; }
+    }
+    return o;
+  }
+
+  /* 달마다 나눈 파일 {days, s:{코드:'글자,글자,…'}} → 종목마다 '날짜 → 보정 글자' 찾기.
+   * 어느 파일에도 없는 종목(ETF·지수)은 null, 아직 안 적힌 날은 undefined */
+  function book(files) {
+    const F = (files || []).filter((f) => f && f.days && f.s).map((f) => ({ i: new Map(f.days.map((d, k) => [d, k])), s: f.s })), memo = new Map();
+    return (code) => {
+      if (!memo.has(code)) {
+        const a = F.filter((f) => f.s[code] !== undefined).map((f) => [f.i, String(f.s[code]).split(',')]);
+        memo.set(code, a.length ? (d) => { for (const [i, t] of a) { const k = i.get(d); if (k !== undefined) return t[k] === undefined ? '' : t[k]; } return undefined; } : null);
+      }
+      return memo.get(code);
+    };
+  }
+  // from(시각)부터 지금까지 봉에 필요한 파일의 연월
+  function months(from, now) {
+    const out = [], e = ymd(now).slice(0, 6); let d = ymd(Math.max(from, EVE)).slice(0, 6);
+    while (d <= e) { out.push(d); const y = +d.slice(0, 4), m = +d.slice(4); d = m === 12 ? `${y + 1}01` : `${y}${String(m + 1).padStart(2, '0')}`; }
+    return out;
+  }
+
+  /* 봉을 정규장 값으로. tok: book(코드) · ext: {날짜: [시,고,저,종]} (방금 분봉으로 만든 값)
+   * un: 정규장 값을 모르는 날. 마지막 날을 모르고 그 앞날은 알면 마지막 날을 뺀다(drop) — 저녁장 값으로 계산하지 않게 */
+  function fix(cs, tok, ext, now) {
+    const out = [], un = [];
+    for (const b of cs) {
+      if (!mixed(b.t, now)) { out.push(b); continue; }
+      const d = ymd(b.t), s = tok ? tok(d) : undefined;
+      let r = s === undefined ? undefined : dec(b, s);
+      if (r === undefined && ext) r = put(b, ext[d]);
+      if (r === null) continue;
+      if (r === undefined) { un.push(d); out.push(b); } else out.push(r);
+    }
+    let drop = '';
+    const n = out.length, blind = (k) => un.includes(ymd(out[k].t));
+    if (n > 1 && blind(n - 1) && !blind(n - 2)) { out.pop(); drop = un.pop(); }
+    return { cs: out, un, drop };
+  }
+
+  /* 주봉: 저녁장이 생긴 주부터는 맞춘 일봉으로 다시 묶고, 그 앞 주(와 일봉이 온전히 덮지 못하는 주)는 받은 그대로 */
+  function weeks(ws, ds) {
+    if (!ds.length) return ws;
+    const mon = (t) => t - ((new Date(t + H9).getUTCDay() + 6) % 7) * DAY, by = new Map(), a = mon(ds[0].t);
+    const M0 = a < mon(EVE) ? mon(EVE) : ws.some((w) => mon(w.t) < a) ? a + 7 * DAY : a; // 일봉이 더 늦게 시작하면 그다음 주부터(새로 상장한 종목은 그 주부터)
+    for (const b of ds) {
+      const k = mon(b.t); if (k < M0) continue;
+      const w = by.get(k);
+      if (!w) by.set(k, { t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v }); else { w.t = b.t; w.h = Math.max(w.h, b.h); w.l = Math.min(w.l, b.l); w.c = b.c; w.v += b.v; }
+    }
+    return ws.filter((w) => mon(w.t) < M0).concat([...by.values()]);
+  }
+
+  return { EVE, ymd, phase, done, mixed, enc, dec, put, bars, book, months, fix, weeks };
 })();
 

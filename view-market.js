@@ -59,7 +59,7 @@ const MK = (() => {
     const biz = M.kospi && M.kospi.bizdate ? `${+M.kospi.bizdate.slice(4, 6)}/${+M.kospi.bizdate.slice(6, 8)}` : '';
     return `<div class="card mkcard"><div class="row spread"><h2 style="margin:0">🌐 시장 전체</h2><span class="muted" style="font-size:12px">${kTime(Date.parse(M.at))} 기준</span></div>
       <div class="mksum ${'lv-' + S.mood[0]}"><b>${S.mood[1]}</b> · 좋음 ${S.c.good} · 주의 ${S.c.warn} · 위험 ${S.c.bad}<div style="font-size:12px;font-weight:400;opacity:.85">아래 항목을 규칙으로 센 결과입니다. 방향을 정해 주지 않습니다.</div></div>
-      <h4>🇰🇷 코스피 ${M.kospi && M.kospi.status === 'OPEN' ? '<span class="cbadge hit">장중</span>' : ''}</h4>${kL.map(row).join('') || '<div class="muted">못 받음</div>'}
+      <h4>🇰🇷 코스피 ${M.kospi && inSession(M.kospi.status) ? '<span class="cbadge hit">장중</span>' : ''}</h4>${kL.map(row).join('') || '<div class="muted">못 받음</div>'}
       <h4>🇰🇷 코스닥</h4>${qL.map(row).join('') || '<div class="muted">못 받음</div>'}
       <h4>🌎 해외·환율 (밤사이 미국장)</h4>${gL.map(row).join('') || '<div class="muted">못 받음</div>'}
       <h4>🏭 업종 (${M.sectorCount}개 중)</h4><div class="muted" style="font-size:12px">강한 업종</div><div class="secwrap">${sec(M.sectorsUp, true)}</div>

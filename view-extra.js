@@ -53,8 +53,8 @@ function orderbookHtml(ob, m1) {
   let up = 0, dn = 0; for (let i = 1; i < m1.length; i++) { if (m1[i].c > m1[i - 1].c) up += m1[i].v; else if (m1[i].c < m1[i - 1].c) dn += m1[i].v; }
   const day = m1.length ? kDate(m1[m1.length - 1].t) : '';
   const str = dn ? (up / dn) * 100 : null;
-  const om = ob.over, omName = om ? (om.type === 'PRE_MARKET' ? '장전(NXT 08:00~08:50)' : om.type === 'AFTER_MARKET' ? '시간외·애프터마켓(NXT ~20:00)' : om.type) : '';
-  return `<div class="card"><h2>📊 호가·체결 힘 <span class="muted" style="font-size:12px;font-weight:400">${ob.status === 'OPEN' ? '장중' : '장 마감 — 마지막 호가'}</span></h2>
+  const om = ob.over, omName = om ? (om.type === 'PRE_MARKET' ? '장전(NXT 08:00~08:50)' : om.type === 'AFTER_MARKET' ? '저녁장(거래소·NXT ~20:00)' : om.type) : '';
+  return `<div class="card"><h2>📊 호가·체결 힘 <span class="muted" style="font-size:12px;font-weight:400">${inSession(ob.status) ? '장중' : ob.status === 'OPEN' ? '저녁장(16~20시) 호가' : '장 마감 — 마지막 호가'}</span></h2>
     ${ob.trade && ob.trade !== 'TRADING' ? '<div class="card errbox" style="margin:0 0 8px">🚨 거래 정지 상태입니다</div>' : ''}
     <div class="ob">${ob.sell.filter((x) => x.price > 0).slice().sort((a, b) => b.price - a.price).map((x) => bar(x, 'sell')).join('')}${ob.buy.filter((x) => x.price > 0).slice().sort((a, b) => b.price - a.price).map((x) => bar(x, 'buy')).join('')}</div>
     <div class="grid3" style="margin-top:8px">

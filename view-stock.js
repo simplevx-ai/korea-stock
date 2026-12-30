@@ -27,12 +27,16 @@ async function viewStock(code, tf) {
   const budget = await KV.get('budget', 10000000);
   const P = KS.plan(cs, I, { budget });
   const SS = KS.sellScore(cs, I), conds = KS.matches(cs, I), inWatch = W.some((x) => x.code === code);
-  const price = Q.price || last.c;
+  const price = Q.price || last.c, open = inSession(Q.status), note = REGD.note([cs.reg]);
+  // 지금 가격이 정규장 종가와 다르면(저녁장·장 시작 전) 점수가 어느 값으로 계산됐는지 알려 줌
+  const basis = open ? '장중 — 오늘 봉은 아직 진행 중이라 점수가 바뀔 수 있음' : `점수 기준: ${kDate(last.t)} 정규장 종가 ${won(last.c)}원${Q.price && Q.price !== last.c ? ' · 위 가격은 정규장 밖(저녁장 등) 가격' : ''}`;
+
+  const closes = new Map(cs.slice(-40).map((k) => [REG.ymd(k.t), k.c])); // 수급 표의 종가도 정규장 값으로(네이버 표에는 저녁장 값이 들어 있음)
 
   view().innerHTML = `
     <div class="card"><div class="row spread"><div><b style="font-size:18px">${esc(name)}</b> <span class="muted">${code}</span>${info && info.stockEndType && info.stockEndType !== 'stock' ? ` <span class="cbadge">${esc(info.stockEndType.toUpperCase())}</span>` : ''}</div>
       <div style="text-align:right"><b data-lp="${code}" data-k="p" style="font-size:20px">${won(price)}</b><div data-lp="${code}" data-k="c2" class="${updn(Q.pct)}" style="font-weight:700">${Q.chg != null ? (Q.chg > 0 ? '▲' : Q.chg < 0 ? '▼' : '') + won(Math.abs(Q.chg)) : ''} ${pct(Q.pct)}</div></div></div>
-      <div class="muted" style="font-size:12px;margin-top:4px">${Q.status === 'OPEN' ? '장중 — 오늘 봉은 아직 진행 중이라 점수가 바뀔 수 있음' : `기준: ${kDate(last.t)} 종가`}${Q.valText ? ` · 거래대금 ${esc(Q.valText)}` : ''}</div>
+      <div class="muted" style="font-size:12px;margin-top:4px">${basis}${Q.valText ? ` · 거래대금 ${esc(Q.valText)}` : ''}${note ? `<br>⚠️ ${esc(note)}` : ''}</div>
       <div class="row wrap" style="margin-top:8px"><button class="btn small" id="s_watch" type="button">${inWatch ? '⭐ 관심 빼기' : '☆ 관심 추가'}</button><a class="btn small" href="#/bt/${code}">🧪 백테스트</a><a class="btn small" href="#/t/calc/${code}">🧮 계산기</a><a class="btn small" href="https://m.stock.naver.com/domestic/stock/${code}/total" target="_blank" rel="noopener">네이버에서 보기</a></div></div>
 
     <div id="s_warn"></div>
@@ -42,7 +46,7 @@ async function viewStock(code, tf) {
       <div class="legend"><span style="color:#E8A317">━ 5일</span><span style="color:#D64545">━ 20일</span><span style="color:#1F9D63">━ 60일</span><span style="color:#8E5CF0">━ 120일</span><span style="color:#888">┅ 볼린저</span><span style="color:#E8A317">▮ 매물대 최다</span></div>
       <div id="s_cvmsg" class="muted" style="font-size:12px"></div></div>
 
-    ${RG.html(RG.calc(cs, Date.now(), Q.status))}
+    ${RG.html(RG.calc(cs, Date.now()))}
 
     <div class="card scorecard ${G.cls}"><h2>🎯 진입 점수 <span class="muted" style="font-size:12px;font-weight:400">일봉 기준</span></h2>
       <div class="row" style="gap:14px;align-items:center">${scoreDot(adj, true)}<div><div style="font-size:22px;font-weight:800">${G.g}</div><div class="muted">${esc(G.note)}</div>
@@ -72,7 +76,7 @@ async function viewStock(code, tf) {
     <div class="card"><h2>📐 기술 지표</h2><div class="tblwrap"><table class="itbl">${indRows(cs, I).map((r) => `<tr><th>${r[0]}</th><td>${r[1]}</td><td class="muted">${esc(r[2])}</td></tr>`).join('')}</table></div></div>
 
     ${trend && trend.length ? `<div class="card"><h2>🏦 수급 (외국인·기관·개인 순매수, 주)</h2>${F ? `<div class="muted" style="font-size:13px;margin-bottom:6px">${esc(F.text)}${F.hold ? ` · 외국인 보유율 ${esc(F.hold)}` : ''}</div>` : ''}
-      <div class="tblwrap"><table class="itbl num"><tr><th>날짜</th><th>종가</th><th>외국인</th><th>기관</th><th>개인</th></tr>${flatTrend(trend).slice(0, 10).map((x) => `<tr><td>${esc(+x.bizdate.slice(4, 6) + '/' + +x.bizdate.slice(6, 8))}</td><td>${esc(x.closePrice)}</td>${['foreignerPureBuyQuant', 'organPureBuyQuant', 'individualPureBuyQuant'].map((k) => `<td class="${updn(numK(x[k]))}">${esc(x[k] || '-')}</td>`).join('')}</tr>`).join('')}</table></div></div>` : ''}
+      <div class="tblwrap"><table class="itbl num"><tr><th>날짜</th><th>종가</th><th>외국인</th><th>기관</th><th>개인</th></tr>${flatTrend(trend).slice(0, 10).map((x) => `<tr><td>${esc(+x.bizdate.slice(4, 6) + '/' + +x.bizdate.slice(6, 8))}</td><td>${closes.has(x.bizdate) ? won(closes.get(x.bizdate)) : '-'}</td>${['foreignerPureBuyQuant', 'organPureBuyQuant', 'individualPureBuyQuant'].map((k) => `<td class="${updn(numK(x[k]))}">${esc(x[k] || '-')}</td>`).join('')}</tr>`).join('')}</table></div></div>` : ''}
 
     ${info ? `<div class="card"><h2>🏢 기업 정보</h2>${companyHtml(info, price)}</div>` : ''}
 
@@ -92,7 +96,7 @@ async function viewStock(code, tf) {
   else {
     $('#s_cvmsg').textContent = '봉을 받는 중…';
     try {
-      const c = tf === 'week' ? toCs((await api('candles', { code, tf: 'week' }, 10 * 60e3)).cs) : toCs((await api('minute', { code, n: tf.slice(1), days: tf === 'm5' ? 3 : tf === 'm60' ? 10 : 6 }, 60e3)).cs);
+      const c = tf === 'week' ? REG.weeks(toCs((await api('candles', { code, tf: 'week' }, 10 * 60e3)).cs), cs) : toCs((await api('minute', { code, n: tf.slice(1), days: tf === 'm5' ? 3 : tf === 'm60' ? 10 : 6 }, 60e3)).cs);
       if (c.length < 5) throw new Error('봉이 없습니다(장 시작 전·휴장일일 수 있음)');
       draw(c, CTF.find((x) => x[0] === tf)[1] + '봉');
     } catch (e) { if (live()) { $('#s_cvmsg').textContent = '⚠️ ' + e.message + ' — 일봉을 보여 줍니다'; drawKChart(cv, cs); } }

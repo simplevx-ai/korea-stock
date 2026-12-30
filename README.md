@@ -4,12 +4,20 @@
 
 - 앱: https://simplevx-ai.github.io/korea-stock/
 - 시세: 네이버 증권(비공식 주소) — 웹 앱에서 바로 부르면 막혀서 `relay/Code.gs`(구글 Apps Script 웹 앱)가 대신 받아 줌. 키 없음.
-- 시험: `node tests/backtest.test.mjs` · `node tests/lead.test.mjs` · `node tests/range.test.mjs` · 중계 만들기: `node relay/build.mjs`(relay/src.gs + signal.js + events.js → relay/Code.gs)
+- 시험: `node tests/backtest.test.mjs` · `node tests/lead.test.mjs` · `node tests/range.test.mjs` · `node tests/reg.test.mjs` · 중계 만들기: `node relay/build.mjs`(relay/src.gs + signal.js + events.js + reg.js → relay/Code.gs)
 - 공부용 계산 결과이며 매매 권유가 아닙니다. 자동 주문 기능은 없습니다.
 
 ## 📅 매일 전 종목 계산 (v1.3.0~)
 
-평일 장 마감 뒤 GitHub Actions(`.github/workflows/daily.yml`, 한국 16:20·18:30)가 `tools/build-daily.mjs`로 코스피·코스닥 보통주 약 2,500개(ETF·ETN·우선주·스팩·리츠·거래정지 제외)를 모두 계산해 `data/daily.json`(약 200KB)으로 올립니다. 앱은 이 파일만 읽어서 빠릅니다. 직접 만들기: `FORCE=1 node tools/build-daily.mjs` (약 3분).
+평일 장 마감 뒤 GitHub Actions(`.github/workflows/daily.yml`, 한국 16:20·18:30으로 맞춰 두었지만 실제로는 그날 밤~다음 날 새벽에 돎)가 `tools/build-daily.mjs`로 코스피·코스닥 보통주 약 2,500개(ETF·ETN·우선주·스팩·리츠·거래정지 제외)를 모두 계산해 `data/daily.json`(약 200KB)으로 올립니다. 앱은 이 파일만 읽어서 빠릅니다. 직접 만들기: `FORCE=1 node tools/build-daily.mjs` (약 5분).
+
+### 🕞 정규장 값으로 계산 (v1.5.0)
+
+2026-09-14부터 거래소에 저녁장(16~20시)이 생겨, 네이버 일봉의 종가·고가·저가에 저녁장 값이 섞입니다(종가가 다른 날 83%, 1% 넘게 다른 날 29%). 그래서 점수·조건·차트·백테스트는 모두 **정규장(15:30 종가) 값**으로 맞춘 봉을 씁니다. ETF·ETN·지수는 저녁장이 없어 그대로입니다.
+
+- 매일 계산이 네이버 10분봉(09:00~15:30)으로 그날 정규장 값을 만들어 `data/reg-연월.json`에 쌓습니다. 가격이 아니라 "시가에서 몇 % 떨어졌나"만 적어, 나중에 액면분할이 돼도 그대로 맞습니다(`reg.js`).
+- 빠진 날은 네이버 '전일 대비'로 되짚은 종가와 다음 증권 일별 시세(고가·저가)로 채우고, 날마다 전 종목을 다음 증권 종가와 견줍니다.
+- 앱은 받은 일봉에 이 값을 입힙니다. 그날 저녁처럼 아직 올라오지 않은 날은 중계(v16)에 물어보고, 그래도 모르면 그날 봉을 빼고 화면에 알립니다.
 
 | 화면 | 내용 |
 |---|---|

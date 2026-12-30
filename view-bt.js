@@ -83,7 +83,7 @@ async function runBt(code, O, live) {
     let peak = 0, mdd = 0; cs.slice(STRATS.warmup).forEach((k) => { peak = Math.max(peak, k.c); mdd = Math.min(mdd, (k.c - peak) / peak); });
     const hold = { name: '그냥 들고 있기(비교 기준)', netPct: ((b1 * (1 - O.fee / 100 - O.tax / 100)) / (b0 * (1 + O.fee / 100)) - 1) * 100, mdd: mdd * 100 };
     if (!live()) return;
-    drawBt(out, code, cs, res, hold, O);
+    drawBt(out, code, cs, res, hold, O, REGD.note([all.reg]));
   } catch (e) { if (live()) out.innerHTML = errBox(e); }
   finally { if (window.netRetry === retry) window.netRetry = null; }
 }
@@ -99,7 +99,7 @@ function rankOf(r) {
   return riskAdj * sample + (test && test.ret > 0 ? 0.3 : test && test.n ? -0.3 : 0) + Math.min(0.5, (pf - 1) * 0.25);
 }
 
-function drawBt(out, code, cs, res, hold, O) {
+function drawBt(out, code, cs, res, hold, O, note) {
   const ok = res.filter((r) => !r.error).map((r) => ({ r, rank: rankOf(r) })).sort((a, b) => b.rank - a.rank);
   const bad = res.filter((r) => r.error);
   const from = cs[STRATS.warmup].t, to = cs[cs.length - 1].t;
@@ -107,7 +107,7 @@ function drawBt(out, code, cs, res, hold, O) {
   const medal = (i) => ['🥇', '🥈', '🥉'][i] || `${i + 1}위`;
   out.innerHTML = `
     <div class="card"><h2>📊 결과 — ${kDateY(from)} ~ ${kDateY(to)} (${cs.length - STRATS.warmup}거래일)</h2>
-      <div class="muted" style="font-size:12px">투자금 ${wonT(O.capital)} · 한 번 위험 ${O.riskPct}% · 손절 ATR×${O.stopAtr} · 목표 ${O.rr}배 · 수수료 ${O.fee}% · 세금 ${O.tax}% · 슬리피지 ${O.slip}%${O.trailAtr ? ` · 따라가는 손절 ATR×${O.trailAtr}` : ''}${O.timeBars ? ` · 시간 손절 ${O.timeBars}일` : ''}${O.half ? ' · 1R 절반 익절' : ''}</div>
+      <div class="muted" style="font-size:12px">투자금 ${wonT(O.capital)} · 한 번 위험 ${O.riskPct}% · 손절 ATR×${O.stopAtr} · 목표 ${O.rr}배 · 수수료 ${O.fee}% · 세금 ${O.tax}% · 슬리피지 ${O.slip}%${O.trailAtr ? ` · 따라가는 손절 ATR×${O.trailAtr}` : ''}${O.timeBars ? ` · 시간 손절 ${O.timeBars}일` : ''}${O.half ? ' · 1R 절반 익절' : ''}${note ? `<br>⚠️ ${esc(note)}` : ''}</div>
       <div class="btlist">${ok.map(({ r }, i) => { const s = r.stats; return `<div class="btrow${i === 0 && s.n >= 10 ? ' best' : ''}" data-k="${r.strat}">
         <div class="row spread"><b>${medal(i)} ${esc(r.name)}</b><b class="${updn(s.netPct)}" style="font-size:18px">${pct(s.netPct, 1)}</b></div>
         <div class="btstats"><span>거래 <b>${s.n}</b>번${s.n < 10 ? ' <em>적음</em>' : ''}</span><span>이긴 비율 <b>${s.winRate == null ? '-' : s.winRate.toFixed(0) + '%'}</b></span><span>최대 낙폭 <b class="dn">${s.mdd.toFixed(1)}%</b></span><span>이익÷손실 <b>${pf(s.pf)}</b></span><span>평균 보유 <b>${s.avgBars ? s.avgBars.toFixed(0) : '-'}일</b></span></div></div>`; }).join('')}

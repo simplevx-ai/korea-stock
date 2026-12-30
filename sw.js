@@ -1,6 +1,6 @@
 // 앱 화면 파일을 폰에 저장해 인터넷 없이도 열리게 한다(시세는 항상 새로 받음).
-const CACHE = 'ks-v1.4.2';
-const FILES = ['./', 'gate.js', 'index.html', 'updater.js', 'style.css', 'ks.css', 'net.js', 'scan.js', 'zones.js', 'levels.js', 'signal.js', 'strategies.js', 'backtest.js', 'app.js', 'view-stock.js', 'view-bt.js', 'view-market.js', 'view-extra.js', 'events.js', 'lead.js', 'range.js', 'daily.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
+const CACHE = 'ks-v1.5.0';
+const FILES = ['./', 'gate.js', 'index.html', 'updater.js', 'style.css', 'ks.css', 'net.js', 'scan.js', 'zones.js', 'levels.js', 'signal.js', 'strategies.js', 'backtest.js', 'app.js', 'view-stock.js', 'view-bt.js', 'view-market.js', 'view-extra.js', 'events.js', 'lead.js', 'reg.js', 'range.js', 'daily.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
 
 // 화면·js·css 를 하나라도 못 받으면 설치를 멈춘다 → 옛 판을 그대로 쓰고, 다음에 열 때 다시 받는다. 아이콘·자료(json)는 못 받으면 옛 저장본을 옮겨 쓴다.
 self.addEventListener('install', (e) => {

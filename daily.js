@@ -52,13 +52,13 @@ const DAILY = (() => {
   /* ── 기준일 배지(#10) ── */
   function badge(d) {
     const late = isLate(d);
-    return `<div class="dbadge${late || d._stale || d.status !== 'CLOSE' ? ' late' : ''}">📅 전 종목 계산 <b>${dateK(d.asOf)} 장 마감</b> 기준 · ${kTime(Date.parse(d.builtAt))} 만듦 · ${d.stocks.length.toLocaleString('ko-KR')}종목${d.status !== 'CLOSE' ? ' · ⚠️ 장중에 만든 자료(마지막 봉 진행 중)' : ''}${late ? ` · ⚠️ ${dateK(expected())} 자료가 아직 없어요(휴장일이면 정상 · 보통 장 마감 1~3시간 뒤 올라옴)` : ''}${d._stale ? ` · 인터넷이 안 돼 저장된 자료(${esc(d._stale)})` : ''}${checkLine(d)}</div>`;
+    return `<div class="dbadge${late || d._stale || d.status !== 'CLOSE' ? ' late' : ''}">📅 전 종목 계산 <b>${dateK(d.asOf)} 정규장 마감</b> 기준 · ${kTime(Date.parse(d.builtAt))} 만듦 · ${d.stocks.length.toLocaleString('ko-KR')}종목${d.status !== 'CLOSE' ? ' · ⚠️ 장중에 만든 자료(마지막 봉 진행 중)' : ''}${late ? ` · ⚠️ ${dateK(expected())} 자료가 아직 없어요(휴장일이면 정상 · 보통 그날 밤~다음 날 새벽에 올라옴)` : ''}${d._stale ? ` · 인터넷이 안 돼 저장된 자료(${esc(d._stale)})` : ''}${checkLine(d)}</div>`;
   }
   // 자료 점검: 다른 출처와 종가 비교 결과 · 예비 출처(야후)로 채운 종목 수 · 공식 EPS(OpenDART) 사용 여부
   function checkLine(d) {
     const C = (d.checks || []).filter((c) => c.n), S = d.sources || {};
     if (!C.length && !S.fallback && !S.dart) return '';
-    return `<br>🔎 자료 점검: ${C.map((c) => `${esc(c.src)} ${c.n.toLocaleString('ko-KR')}종목 중 ${c.match}% 일치(1% 안)`).join(' · ') || '비교 못 함'}${S.fallback ? ` · 네이버 대신 야후로 채운 일봉 ${S.fallback}개` : ''}${S.dart ? ` · 공식 EPS(OpenDART) ${S.dart}종목` : ''}`;
+    return `<br>🔎 자료 점검: ${C.map((c) => `${esc(c.src)} ${c.n.toLocaleString('ko-KR')}종목 중 ${c.eq == null ? `${c.match}% 일치(1% 안)` : `${c.eq.toLocaleString('ko-KR')}종목 똑같음`}`).join(' · ') || '비교 못 함'}${S.fallback ? ` · 네이버 대신 야후로 채운 일봉 ${S.fallback}개` : ''}${S.dart ? ` · 공식 EPS(OpenDART) ${S.dart}종목` : ''}`;
   }
 
   /* ── 조건별 오늘 종목 수(#3) ── */
